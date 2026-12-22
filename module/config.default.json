@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "profiles": {
+    "default": {
+      "keybox": "keybox.xml",
+      "mode": "patch",
+      "patchLevel": { "system": "system_property", "vendor": "system_property", "boot": "system_property" },
+      "osVersion": "",
+      "brand": "",
+      "device": "",
+      "product": "",
+      "manufacturer": "",
+      "model": "",
+      "serial": "",
+      "imei": "",
+      "meid": "",
+      "imei2": "",
+      "apps": [
+        "com.google.android.gms",
+        "com.android.vending",
+        "io.github.vvb2060.keyattestation"
+      ]
+    }
+  }
+}

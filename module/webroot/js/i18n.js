@@ -1,4 +1,4 @@
-// PhaseTEE v1.0.2 — Natural Chinese & English dictionary.
+// PhaseTEE v1.0.3 — Natural Chinese & English dictionary.
 const STORAGE_KEY = "teesim_lang";
 
 export const MESSAGES = {
@@ -11,6 +11,7 @@ export const MESSAGES = {
     "common.running": "运行中",
     "common.unreachable": "未连接",
     "common.save": "保存",
+    "common.add": "添加",
     "common.cancel": "取消",
     "common.close": "关闭",
     "common.confirm": "确认",
@@ -141,7 +142,7 @@ export const MESSAGES = {
     "settings.appearance_title": "外观与语言",
     "settings.theme": "深色主题",
     "settings.language": "界面语言",
-    "settings.about": "PhaseTEE v1.0.2 · 基于 JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.0.3 · 基于 JingMatrix/TEESimulator",
   },
   "en": {
     "app.title": "PhaseTEE",
@@ -152,6 +153,7 @@ export const MESSAGES = {
     "common.running": "Running",
     "common.unreachable": "Offline",
     "common.save": "Save",
+    "common.add": "Add",
     "common.cancel": "Cancel",
     "common.close": "Close",
     "common.confirm": "Confirm",
@@ -282,7 +284,7 @@ export const MESSAGES = {
     "settings.appearance_title": "Appearance & Language",
     "settings.theme": "Dark Theme",
     "settings.language": "Language",
-    "settings.about": "PhaseTEE v1.0.2 · Based on JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.0.3 · Based on JingMatrix/TEESimulator",
   },
 };
 

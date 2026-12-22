@@ -34,6 +34,7 @@ function onIconReady(pkg, url) {
   for (const img of imgs) {
     img.src = url;
     img.classList.add("loaded");
+    img.parentElement?.classList.add("has-img");
   }
 }
 
@@ -220,14 +221,19 @@ export function createAppsView(mount, ctx) {
         const img = h("img", { alt: "", loading: "lazy" });
         img.dataset.iconPkg = pkg;
         const cached = iconCache.get(pkg);
+        const iconBox = h("div", { class: "app-icon" + (cached ? " has-img" : "") }, img);
         if (cached) {
           img.src = cached;
           img.classList.add("loaded");
         } else {
           img.src = `/__pr_icon/${encodeURIComponent(pkg)}`;
-          img.addEventListener("load", () => img.classList.add("loaded"), { once: true });
+          img.addEventListener("load", () => {
+            img.classList.add("loaded");
+            iconBox.classList.add("has-img");
+          }, { once: true });
           img.addEventListener("error", () => {
             img.remove();
+            iconBox.classList.remove("has-img");
             if (iconCache.has(pkg)) {
               onIconReady(pkg, iconCache.get(pkg));
             } else {
@@ -236,7 +242,6 @@ export function createAppsView(mount, ctx) {
           }, { once: true });
         }
 
-        const iconBox = h("div", { class: "app-icon" }, img);
         if (!cached) {
           const initial = (label || pkg || "?").trim().charAt(0).toUpperCase() || "?";
           iconBox.appendChild(h("span", { class: "app-initial", text: initial, style: "position:absolute" }));

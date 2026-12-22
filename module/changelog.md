@@ -1,17 +1,14 @@
-## PhaseTEE v1.0.1
-
 ### 更新内容
 
-- **修复原生 Keystore2 批量删密钥卡顿与稳定性问题**
-  - 原版删除 N 个密钥会为每个密钥启动一次 `app_process` ART 子进程；现改为按 UID 批量执行（单个 `del-batch` 子进程 + 一次连接顺序删除，多 UID 最多 4 并发），并支持 POST JSON body 传 `ids`，批量删除七八十条密钥瞬间完成。
-- **WebUI 彻底重构（三页简洁架构）**
-  - **主页**：实时状态、活跃 Keybox、统计卡片与快捷操作（重新扫描 / 管理密钥 / 运行日志 / 导出诊断包）。
-  - **选择应用**：独立的一级应用选择器，显示真实应用图标（PhaseRoot 原生 `__pr_icon` 即时加载 + UDS `/icon` 回退）、粘性搜索、分类筛选、多方案切换与悬浮保存栏。
-  - **设置**：Keybox 管理（含 RKP `vb_state` 非 `green` 状态提示）、RKP 与 Patch/Generation 模式、极速批量密钥管理、折叠高级配置、运行日志与外观语言。
-  - **自然中文文案**：保留 `Keybox` / `RKP` / `Patch` / `Generation` / `Hook` / `UID` 等专有名词，不再生硬翻译。
-- **更新源声明**
-  - `module.prop` 新增可选字段 `updateJson`，供 PhaseRoot Manager 自动检查模块更新。
+- **WebUI 默认浅色主题与细节打磨**
+  - 默认切换为清爽浅色风格（暖灰画布 + 纯白分层卡片 + 翡翠绿状态点缀，与 PhaseRoot 视觉统一），移除深蓝霓虹光晕，深色主题保留为设置页与顶栏可选项并保持状态同步。
+  - 修复透明应用图标加载后底层首字母透出的显示瑕疵；补全设置页中文文案；高级配置折叠卡片增加展开指示；主页统计卡片支持一键直达应用选择与密钥管理。
+- **RKP Keybox 识别与稳定性修复**
+  - 修复 `KeyboxDetail` 解析 RKP `provisioningInfo` 时误读 `key 5.1`（`APPROVED`）的问题，现准确读取顶层 `key 8`（`vb_state`）、`key 7`（补丁级别）与 `key 4` 存在状态，并在主页与验证详情中提示非 `green` RKP Keybox。
+  - 双密钥（RSA + EC）混合 Keybox 下，TA 签名优先选择非 `orange` 的干净证书链。
+- **覆盖更新注入稳定性修复**
+  - `supervise.sh` 启动前清理 `$MODDIR/$ABI` 与 `classes.dex` 可能继承的 SELinux MCS 分类标签，修复应用内覆盖升级后 `keystore2` 偶发 `SCM_RIGHTS` 传 fd 失败导致无法注入的问题。
 
 ### 校验
 - WebUI 单元测试：`node --test module/webroot/tests/domain.test.mjs` (3/3 pass)
-- 全部 JS 语法检查通过，全部 shell 脚本 `bash -n` 通过且 LF 行尾
+- Kotlin 编译检查、全部 JS 模块语法检查与 shell `bash -n` 均通过

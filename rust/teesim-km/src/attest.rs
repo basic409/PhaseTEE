@@ -14,12 +14,19 @@ use kmr_common::{
 use kmr_ta::device::{RetrieveCertSigningInfo, SigningAlgorithm, SigningKeyType};
 use kmr_wire::keymint::{self, EcCurve};
 use roxmltree::Document;
+use x509_cert::der::asn1::ObjectIdentifier;
+use x509_cert::der::Decode;
+use x509_cert::Certificate;
+
+const PROVISIONING_EXT_OID: ObjectIdentifier =
+    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.11129.2.1.30");
 
 /// Per-algorithm signing key material plus its certificate chain.
 #[derive(Clone)]
 struct AlgoInfo {
     key: KeyMaterial,
     chain: Vec<keymint::Certificate>,
+    non_green_rkp: bool,
 }
 
 /// Signing information for the asymmetric key types we attest with. Each algorithm is optional; a
@@ -37,6 +44,14 @@ impl CertSignInfo {
     /// actually signs rather than the key being attested. `new` guarantees at least one key exists,
     /// so the fallback is always present.
     fn pick(&self, prefer_ec: bool) -> (&AlgoInfo, bool) {
+        if let (Some(ec), Some(rsa)) = (&self.ec, &self.rsa) {
+            if prefer_ec && ec.non_green_rkp && !rsa.non_green_rkp {
+                return (rsa, false);
+            }
+            if !prefer_ec && rsa.non_green_rkp && !ec.non_green_rkp {
+                return (ec, true);
+            }
+        }
         let (primary, other) = if prefer_ec { (&self.ec, &self.rsa) } else { (&self.rsa, &self.ec) };
         match primary {
             Some(a) => (a, prefer_ec),
@@ -83,9 +98,11 @@ impl CertSignInfo {
         let first = LAST_LOGGED.lock().map(|mut last| std::mem::replace(&mut *last, digest) != digest);
         if first.unwrap_or(true) {
             log::info!(
-                "CertSignInfo::new: keybox parsed (rsa={}, ec={}) id={digest:016x}",
+                "CertSignInfo::new: keybox parsed (rsa={}, ec={}, rsa_non_green_rkp={}, ec_non_green_rkp={}) id={digest:016x}",
                 info.rsa.is_some(),
-                info.ec.is_some()
+                info.ec.is_some(),
+                info.rsa.as_ref().is_some_and(|a| a.non_green_rkp),
+                info.ec.as_ref().is_some_and(|a| a.non_green_rkp)
             );
             if let Some(a) = &info.rsa {
                 crate::resign::log_chain("keybox RSA chain", &a.chain);
@@ -132,7 +149,163 @@ fn parse_algo(node: roxmltree::Node, algo: SigningAlgorithm) -> Result<AlgoInfo,
             KeyMaterial::Ec(EcCurve::P256, CurveType::Nist, ec::Key::P256(ec::NistKey(key_der)).into())
         }
     };
-    Ok(AlgoInfo { key, chain })
+    let non_green_rkp = chain_has_non_green_rkp(&chain);
+    Ok(AlgoInfo { key, chain, non_green_rkp })
+}
+
+/// True when any certificate in the chain carries an RKP provisioningInfo extension whose
+/// top-level CBOR `key 8` (verified boot state) is present and not `"green"`.
+fn chain_has_non_green_rkp(chain: &[keymint::Certificate]) -> bool {
+    for cert in chain {
+        let Ok(parsed) = Certificate::from_der(&cert.encoded_certificate) else {
+            continue;
+        };
+        let Some(exts) = parsed.tbs_certificate.extensions.as_ref() else {
+            continue;
+        };
+        for ext in exts.iter() {
+            if ext.extn_id == PROVISIONING_EXT_OID {
+                if let Some(state) = cbor_provisioning_vb_state(ext.extn_value.as_bytes()) {
+                    if !state.eq_ignore_ascii_case("green") {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn cbor_read_arg(bytes: &[u8], pos: &mut usize, info: u8) -> Option<u64> {
+    if info < 24 {
+        return Some(u64::from(info));
+    }
+    let width = match info {
+        24 => 1usize,
+        25 => 2usize,
+        26 => 4usize,
+        27 => 8usize,
+        _ => return None,
+    };
+    let end = pos.checked_add(width)?;
+    let slice = bytes.get(*pos..end)?;
+    let mut v: u64 = 0;
+    for &b in slice {
+        v = (v << 8) | u64::from(b);
+    }
+    *pos = end;
+    Some(v)
+}
+
+fn cbor_skip(bytes: &[u8], pos: &mut usize, depth: u8) -> Option<()> {
+    if depth > 8 {
+        return None;
+    }
+    let head = *bytes.get(*pos)?;
+    *pos += 1;
+    let major = head >> 5;
+    let info = head & 0x1f;
+    match major {
+        0 | 1 => {
+            cbor_read_arg(bytes, pos, info)?;
+            Some(())
+        }
+        2 | 3 => {
+            let len = usize::try_from(cbor_read_arg(bytes, pos, info)?).ok()?;
+            let end = pos.checked_add(len)?;
+            bytes.get(*pos..end)?;
+            *pos = end;
+            Some(())
+        }
+        4 => {
+            let len = usize::try_from(cbor_read_arg(bytes, pos, info)?).ok()?;
+            for _ in 0..len {
+                cbor_skip(bytes, pos, depth + 1)?;
+            }
+            Some(())
+        }
+        5 => {
+            let len = usize::try_from(cbor_read_arg(bytes, pos, info)?).ok()?;
+            for _ in 0..len {
+                cbor_skip(bytes, pos, depth + 1)?;
+                cbor_skip(bytes, pos, depth + 1)?;
+            }
+            Some(())
+        }
+        6 => {
+            cbor_read_arg(bytes, pos, info)?;
+            cbor_skip(bytes, pos, depth + 1)
+        }
+        7 => {
+            match info {
+                0..=23 => Some(()),
+                24 => {
+                    bytes.get(*pos)?;
+                    *pos += 1;
+                    Some(())
+                }
+                25 => {
+                    let end = pos.checked_add(2)?;
+                    bytes.get(*pos..end)?;
+                    *pos = end;
+                    Some(())
+                }
+                26 => {
+                    let end = pos.checked_add(4)?;
+                    bytes.get(*pos..end)?;
+                    *pos = end;
+                    Some(())
+                }
+                27 => {
+                    let end = pos.checked_add(8)?;
+                    bytes.get(*pos..end)?;
+                    *pos = end;
+                    Some(())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Extract top-level CBOR unsigned integer key `8` (verified boot state text) from an RKP
+/// `provisioningInfo` payload.
+fn cbor_provisioning_vb_state(bytes: &[u8]) -> Option<&str> {
+    let mut pos = 0usize;
+    let head = *bytes.get(pos)?;
+    pos += 1;
+    if (head >> 5) != 5 {
+        return None;
+    }
+    let info = head & 0x1f;
+    let len = usize::try_from(cbor_read_arg(bytes, &mut pos, info)?).ok()?;
+    for _ in 0..len {
+        let key_head = *bytes.get(pos)?;
+        let key_major = key_head >> 5;
+        let key_info = key_head & 0x1f;
+        let is_key8 = if key_major == 0 {
+            pos += 1;
+            cbor_read_arg(bytes, &mut pos, key_info)? == 8
+        } else {
+            cbor_skip(bytes, &mut pos, 1)?;
+            false
+        };
+        if is_key8 {
+            let val_head = *bytes.get(pos)?;
+            pos += 1;
+            if (val_head >> 5) == 3 {
+                let v_info = val_head & 0x1f;
+                let v_len = usize::try_from(cbor_read_arg(bytes, &mut pos, v_info)?).ok()?;
+                let end = pos.checked_add(v_len)?;
+                let slice = bytes.get(pos..end)?;
+                return core::str::from_utf8(slice).ok();
+            }
+            return None;
+        }
+        cbor_skip(bytes, &mut pos, 1)?;
+    }
+    None
 }
 
 /// The base64 body of the PEM block `pem` means, armor stripped wherever it sits: keyboxes passed

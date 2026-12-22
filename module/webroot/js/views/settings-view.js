@@ -84,6 +84,7 @@ export function createSettingsView(mount, ctx) {
       const first = keys[0] || {};
       const vbState = res?.provisioningVerifiedBootState || "";
       const vbWarn = vbState && vbState.toLowerCase() !== "green";
+      const missingEntity = res?.provisioningIsRkp && !res?.provisioningHasEntity;
       const trustLabel = (r) => {
         switch (r) {
           case "google": return t("settings.keybox_trust_google");
@@ -97,6 +98,7 @@ export function createSettingsView(mount, ctx) {
         "div",
         {},
         vbWarn ? h("div", { class: "banner banner-warn", text: t("settings.keybox_rkp_warn", { state: vbState }) }) : null,
+        missingEntity ? h("div", { class: "banner banner-warn", text: t("settings.keybox_entity_missing") }) : null,
         h("div", { class: "kv-grid" },
           kv("Device ID", res?.deviceId || "—"),
           kv("Root Authority", trustLabel(first.rootAuthority)),
@@ -131,7 +133,7 @@ export function createSettingsView(mount, ctx) {
     // 1. Keybox management
     const kbList = h("div", { class: "list-stack" });
     if (keyboxes.length === 0) {
-      kbList.appendChild(h("div", { class: "empty-state", text: "No Keybox files" }));
+      kbList.appendChild(h("div", { class: "empty-state", text: t("settings.keybox_empty") }));
     }
     for (const name of keyboxes) {
       const isActive = name === activeKb;
@@ -139,14 +141,14 @@ export function createSettingsView(mount, ctx) {
         h("div", { class: "app-info" },
           h("div", { class: "app-name-row" },
             h("span", { class: "app-label mono", text: name }),
-            isActive ? h("span", { class: "badge badge-ok", text: "Active" }) : null,
+            isActive ? h("span", { class: "badge badge-ok", text: t("settings.keybox_active") }) : null,
           ),
         ),
         h("div", { style: "display:flex;gap:6px" },
           !isActive ? h("button", {
             class: "btn btn-sm",
             type: "button",
-            text: "Use",
+            text: t("settings.keybox_use"),
             onClick: async () => {
               if (!p) return;
               p.keybox = name;
@@ -167,7 +169,7 @@ export function createSettingsView(mount, ctx) {
             class: "btn btn-sm btn-danger",
             type: "button",
             text: t("common.delete"),
-            onClick: () => confirmDialog(t("common.delete"), `Delete ${name}?`, async () => {
+            onClick: () => confirmDialog(t("common.delete"), t("settings.keybox_delete_confirm", { name }), async () => {
               const r = await keyboxIO.deleteKeybox(name);
               if (r.ok) await load(); else toast(r.error || "Delete failed");
             }),
@@ -258,10 +260,13 @@ export function createSettingsView(mount, ctx) {
       advFields[key] = input;
       return h("div", { class: "field" }, h("label", { class: "field-label", text: label }), input);
     };
-    const advCard = h("details", { class: "card" },
-      h("summary", { style: "cursor:pointer;list-style:none" },
-        h("div", { class: "section-title", text: t("settings.advanced_title") }),
-        h("div", { class: "section-sub", text: t("settings.advanced_sub") }),
+    const advCard = h("details", { class: "card adv-card" },
+      h("summary", { class: "adv-summary" },
+        h("div", {},
+          h("div", { class: "section-title", text: t("settings.advanced_title") }),
+          h("div", { class: "section-sub", text: t("settings.advanced_sub") }),
+        ),
+        h("span", { class: "adv-chevron", "aria-hidden": "true", text: "›" }),
       ),
       p ? h("div", { style: "margin-top:12px" },
         makeField("patchSystem", t("settings.patch_system"), p.patchLevel?.system ?? "system_property", true),

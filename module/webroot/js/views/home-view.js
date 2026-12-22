@@ -17,6 +17,7 @@ export function createHomeView(mount, ctx) {
   let config = null;
   let keyboxes = [];
   let keyCount = 0;
+  let keyboxInfo = null;
 
   async function load() {
     const [st, cfgRes, kbs, db] = await Promise.all([
@@ -29,6 +30,10 @@ export function createHomeView(mount, ctx) {
     config = cfgRes && cfgRes.ok ? cfgRes.config : config;
     keyboxes = Array.isArray(kbs) ? kbs : [];
     keyCount = Array.isArray(db?.keys) ? db.keys.length : 0;
+    const kbName = activeKeyboxName();
+    keyboxInfo = kbName && kbName !== "—"
+      ? await keyAdmin("keyboxInspect", { name: kbName }).catch(() => null)
+      : null;
     render();
   }
 
@@ -46,6 +51,8 @@ export function createHomeView(mount, ctx) {
       0,
     );
     const kbName = activeKeyboxName();
+    const vbState = keyboxInfo?.provisioningVerifiedBootState || "";
+    const vbWarn = vbState && vbState.toLowerCase() !== "green";
 
     const hero = h(
       "section",
@@ -67,11 +74,19 @@ export function createHomeView(mount, ctx) {
       h(
         "div",
         { class: "metrics-grid" },
-        h("div", { class: "metric-box" },
+        h("button", {
+          class: "metric-box clickable",
+          type: "button",
+          onClick: () => ctx.openApps(),
+        },
           h("span", { class: "metric-val", text: String(appCount) }),
           h("span", { class: "metric-lbl", text: t("home.metric_apps") }),
         ),
-        h("div", { class: "metric-box" },
+        h("button", {
+          class: "metric-box clickable",
+          type: "button",
+          onClick: () => ctx.openKeysSheet(),
+        },
           h("span", { class: "metric-val", text: String(keyCount) }),
           h("span", { class: "metric-lbl", text: t("home.metric_keys") }),
         ),
@@ -102,9 +117,7 @@ export function createHomeView(mount, ctx) {
         kv("Mode", defaultP.mode || "patch"),
         kv("PatchLevel", `${defaultP.patchLevel?.vendor || "system_property"}`),
       ),
-      h(
-        "div",
-        { class: "chips", style: "margin-top:12px" },
+        h("div", { class: "chips", style: "margin-top:12px" },
         h("button", {
           class: "btn btn-sm btn-primary",
           type: "button",
@@ -118,6 +131,7 @@ export function createHomeView(mount, ctx) {
           onClick: () => ctx.openKeyboxImport(),
         }),
       ),
+      vbWarn ? h("div", { class: "banner banner-warn", text: t("settings.keybox_rkp_warn", { state: vbState }) }) : null,
     );
 
     const quick = h(

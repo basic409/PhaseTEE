@@ -132,6 +132,8 @@ object KeyboxInspector {
                     .put("deviceId", kb?.getAttribute("DeviceID") ?: "")
                     .put("revocationListAvailable", RevocationList.available())
                     .put("provisioningHasFingerprint", stated?.fingerprint != null)
+                    .put("provisioningIsRkp", stated?.isRkp == true)
+                    .put("provisioningHasEntity", stated?.hasValidatedEntity == true)
                     .put("keys", keys)
             stated?.verifiedBootState?.let { out.put("provisioningVerifiedBootState", it) }
             return out

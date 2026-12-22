@@ -1,4 +1,4 @@
-// PhaseTEE v1.0.1 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
+// PhaseTEE v1.0.2 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
 import { t, setLang, getLang, applyI18n } from "./i18n.js";
 import { h } from "./ui.js";
 import { getStatus } from "./data/status.js";
@@ -12,10 +12,10 @@ import { openLogsSheet } from "./views/logs-sheet.js";
 const THEME_KEY = "teesim_theme";
 try {
   const savedTheme = localStorage.getItem(THEME_KEY);
-  if (savedTheme === "light" || savedTheme === "dark") {
-    document.documentElement.dataset.theme = savedTheme;
-  }
-} catch (_) {}
+  document.documentElement.dataset.theme = savedTheme === "dark" ? "dark" : "light";
+} catch (_) {
+  document.documentElement.dataset.theme = "light";
+}
 
 const screens = {
   home: document.getElementById("screen-home"),
@@ -43,6 +43,9 @@ const ctx = {
   },
   async saveConfig(config) {
     return configIO.save(config);
+  },
+  openApps() {
+    switchTab("apps");
   },
   openKeysSheet() {
     openKeysSheet();
@@ -90,6 +93,7 @@ themeBtn.addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+  if (activeTab === "settings") views.settings.render();
 });
 
 function updateLangUi() {

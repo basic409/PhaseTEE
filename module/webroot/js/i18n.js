@@ -1,4 +1,4 @@
-// PhaseTEE v1.0.1 — Natural Chinese & English dictionary.
+// PhaseTEE v1.0.2 — Natural Chinese & English dictionary.
 const STORAGE_KEY = "teesim_lang";
 
 export const MESSAGES = {
@@ -77,11 +77,16 @@ export const MESSAGES = {
     "settings.keybox_import_xml": "XML 内容",
     "settings.keybox_import_placeholder": "粘贴包含 <AndroidAttestation> 或 <Keybox> 的 XML…",
     "settings.keybox_imported": "Keybox 已导入",
+    "settings.keybox_empty": "暂无 Keybox 文件",
+    "settings.keybox_active": "使用中",
+    "settings.keybox_use": "启用",
+    "settings.keybox_delete_confirm": "确认删除 Keybox {name}？",
     "settings.keybox_inspect": "验证",
     "settings.keybox_inspecting": "验证中…",
     "settings.keybox_inspect_title": "Keybox 详情",
     "settings.keybox_vb_state": "RKP 签发启动状态",
-    "settings.keybox_rkp_warn": "RKP 签发状态为 {state}（非 green），可能影响 RKP 证书校验稳定性",
+    "settings.keybox_entity_missing": "该 RKP Keybox 未携带 key 4（validated attested entity），部分严格校验可能提示证书链不完整，建议使用完整 Keybox",
+    "settings.keybox_rkp_warn": "当前 RKP Keybox 的 vb_state 为 {state}（非 green），部分环境会标记为不可信，建议更换为 vb_state=green 或原厂 Keybox",
     "settings.keybox_valid": "有效",
     "settings.keybox_revoked": "已吊销",
     "settings.keybox_trust_google": "Google 硬件根",
@@ -136,7 +141,7 @@ export const MESSAGES = {
     "settings.appearance_title": "外观与语言",
     "settings.theme": "深色主题",
     "settings.language": "界面语言",
-    "settings.about": "PhaseTEE v1.0.1 · 基于 JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.0.2 · 基于 JingMatrix/TEESimulator",
   },
   "en": {
     "app.title": "PhaseTEE",
@@ -213,11 +218,16 @@ export const MESSAGES = {
     "settings.keybox_import_xml": "XML Content",
     "settings.keybox_import_placeholder": "Paste XML containing <AndroidAttestation> or <Keybox>…",
     "settings.keybox_imported": "Keybox imported",
+    "settings.keybox_empty": "No Keybox files",
+    "settings.keybox_active": "Active",
+    "settings.keybox_use": "Use",
+    "settings.keybox_delete_confirm": "Delete Keybox {name}?",
     "settings.keybox_inspect": "Verify",
     "settings.keybox_inspecting": "Verifying…",
     "settings.keybox_inspect_title": "Keybox Details",
     "settings.keybox_vb_state": "RKP Provisioning VB State",
-    "settings.keybox_rkp_warn": "RKP provisioning state is {state} (not green); may affect RKP verification stability",
+    "settings.keybox_entity_missing": "This RKP Keybox lacks key 4 (validated attested entity); strict checks may flag the chain. Use a complete Keybox.",
+    "settings.keybox_rkp_warn": "RKP Keybox vb_state is {state} (not green); may affect RKP verification stability. Switch to a vb_state=green or factory Keybox.",
     "settings.keybox_valid": "Valid",
     "settings.keybox_revoked": "Revoked",
     "settings.keybox_trust_google": "Google Hardware Root",
@@ -272,7 +282,7 @@ export const MESSAGES = {
     "settings.appearance_title": "Appearance & Language",
     "settings.theme": "Dark Theme",
     "settings.language": "Language",
-    "settings.about": "PhaseTEE v1.0.1 · Based on JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.0.2 · Based on JingMatrix/TEESimulator",
   },
 };
 

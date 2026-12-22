@@ -135,6 +135,8 @@ object KeyboxDetail {
             // Read: the (verdict, subject) pairs below, which name what was checked about the
             // device at provisioning.
             5L to "validated attributes",
+            7L to "patch level",
+            8L to "verified boot state",
         )
 
     /**
@@ -150,6 +152,7 @@ object KeyboxDetail {
             2L to "verified boot hash",
             3L to "build verdict",
             4L to "build fingerprint",
+            6L to "device type",
         )
 
     // --- Certificates -------------------------------------------------------------------
@@ -320,6 +323,8 @@ object KeyboxDetail {
         val manufacturer: String?,
         val fingerprint: String?,
         val verifiedBootState: String? = null,
+        val isRkp: Boolean = false,
+        val hasValidatedEntity: Boolean = false,
     ) {
         /**
          * The device ids this statement names: the manufacturer it carries in its own field, plus
@@ -338,7 +343,7 @@ object KeyboxDetail {
         }
 
         /** Whether this statement is empty, which is what a keybox stating nothing parses to. */
-        fun isEmpty() = bootHash == null && ids.isEmpty() && verifiedBootState == null
+        fun isEmpty() = bootHash == null && ids.isEmpty() && verifiedBootState == null && !isRkp
 
         // ByteArray in a data class compares by identity; these are compared field-wise when a
         // caller decides whether anything changed.
@@ -347,13 +352,17 @@ object KeyboxDetail {
                 manufacturer == other.manufacturer &&
                 fingerprint == other.fingerprint &&
                 verifiedBootState == other.verifiedBootState &&
+                isRkp == other.isRkp &&
+                hasValidatedEntity == other.hasValidatedEntity &&
                 (bootHash?.contentEquals(other.bootHash ?: ByteArray(0))
                     ?: (other.bootHash == null))
 
         override fun hashCode(): Int =
-            31 * (31 * (31 * (bootHash?.contentHashCode() ?: 0) + manufacturer.hashCode()) +
+            31 * (31 * (31 * (31 * (31 * (bootHash?.contentHashCode() ?: 0) + manufacturer.hashCode()) +
                     fingerprint.hashCode()) +
-                verifiedBootState.hashCode()
+                verifiedBootState.hashCode()) +
+                isRkp.hashCode()) +
+                hasValidatedEntity.hashCode()
     }
 
     /**
@@ -380,10 +389,25 @@ object KeyboxDetail {
             // verdict, with no fingerprint under it, so this is absent exactly when there is no
             // build the issuer vouched for.
             val fingerprint = (device?.get(4L) as? String)?.trim()?.takeIf { it.isNotEmpty() }
-            val vbState =
-                (device?.get(1L) as? String)?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: device?.get(1L)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-            val stated = Provisioning(hash, manufacturer, fingerprint, vbState)
+            // Top-level key 8 is the RKP verified boot state (green/yellow/orange/red).
+            // Key 5.1 inside `validated attributes` is the boot verdict (APPROVED/REJECTED),
+            // not vb_state; only fall back to it when it is an actual boot color token.
+            val topVbState =
+                (decoded[8L] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val subVbState =
+                ((device?.get(1L) as? String) ?: device?.get(1L)?.toString())
+                    ?.trim()
+                    ?.takeIf { s -> s.lowercase() in setOf("green", "yellow", "orange", "red") }
+            val vbState = topVbState ?: subVbState
+            val stated =
+                Provisioning(
+                    bootHash = hash,
+                    manufacturer = manufacturer,
+                    fingerprint = fingerprint,
+                    verifiedBootState = vbState,
+                    isRkp = true,
+                    hasValidatedEntity = decoded.containsKey(4L),
+                )
             if (!stated.isEmpty()) return stated
         }
         return null

@@ -1,12 +1,12 @@
 # PhaseRoot 模块清单（HOST_ABI_VERSION=2 / MODULE_RUNTIME_VERSION=5）
 # PhaseTEE：基于上游 JingMatrix/TEESimulator (dev 83f75fc) 的 PhaseRoot 下游分支。
-# v1.0.1：修复 Keystore2 批量删密钥卡顿（按 UID 单进程批量删除）、全新三页简洁双语 WebUI（主页 / 选择应用 / 设置）。
+# v1.0.2：默认浅色主题与 WebUI 细节优化、RKP vb_state 准确解析与混合 Keybox 优先干净链、覆盖更新 SELinux 上下文修复。
 id=phasetee
 name=PhaseTEE
-version=1.0.1
-versionCode=101
+version=1.0.2
+versionCode=102
 author=basic409 (based on JingMatrix/TEESimulator)
-description=KeyMint 证明模拟与稳定性修复模块（内置简洁中英双语 WebUI）
+description=基于进程内 Rust TA 与 Binder 事务拦截的 KeyMint/Keystore2 硬件证明链代理，支持 X.509 证书重签与 Keybox 策略管理。
 type=l0
 mode=daemon
 autostart=true

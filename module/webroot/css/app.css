@@ -1,4 +1,4 @@
-/* PhaseTEE v1.0.3 — Clean Tonal UI Styles */
+/* PhaseTEE v1.0.4 — Clean Tonal UI Styles */
 *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0; padding: 0; height: 100%;
@@ -241,6 +241,7 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .search-row { display: flex; gap: 8px; align-items: center; }
 .search-row .input { flex: 1; }
 .chips-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.chips-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .chips-scroll { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .chips-scroll::-webkit-scrollbar { display: none; }
 

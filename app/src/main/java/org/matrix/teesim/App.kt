@@ -785,10 +785,15 @@ object App {
         for ((prop, value) in Harvester.bootPropValues(h, bootHash)) {
             val live = DeviceProps.prop(prop, "")
             if (live != value) {
-                SysProp.set(prop, value)
-                SystemLogger.info(
-                    "App: boot prop forced $prop to the attested value (was '${live.ifEmpty { "unset" }}')"
-                )
+                if (SysProp.set(prop, value)) {
+                    SystemLogger.info(
+                        "App: boot prop forced $prop to the attested value (was '${live.ifEmpty { "unset" }}')"
+                    )
+                } else {
+                    SystemLogger.debug(
+                        "App: boot prop $prop not updated (absent or read-only; was '${live.ifEmpty { "unset" }}')"
+                    )
+                }
             }
         }
     }
@@ -933,6 +938,7 @@ object App {
                 }
             }
         }
+        File("/data/adb/phaseroot/modules/phasetee").takeIf { it.isDirectory }?.let { return it }
         return File("/data/adb/modules/teesim")
     }
 }

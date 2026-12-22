@@ -40,8 +40,17 @@ fi
 # 在内核 avc_denied 钩子无状态放行，上游 Injector 可直接从模块目录传 fd 注入。
 # 覆盖安装时若继承了应用的 MCS 分类标签，keystore2 会因类别不匹配无法接收 SCM_RIGHTS，
 # 这里统一规范为 u:object_r:adb_data_file:s0 并确保执行位存在。
+# 同时将 libteesim_*.so 标为 u:object_r:system_lib_file:s0（回退 system_file），
+# 使 keystore2 在原生 SELinux 策略下即可接收并映射传入的 fd，不依赖内核 avc_allow
+#（在 Linux <= 6.3 等 avc_allow 未生效的内核上也能正常注入）。
 chcon -R u:object_r:adb_data_file:s0 "$MODDIR/$ABI" "$MODDIR/classes.dex" 2>/dev/null || true
-chmod 0755 "$MODDIR/daemon" "$MODDIR/$ABI/inject" "$MODDIR/$ABI/teesim-uds" 2>/dev/null || true
+for so in "$MODDIR/$ABI"/libteesim_*.so; do
+  [ -f "$so" ] || continue
+  chcon u:object_r:system_lib_file:s0 "$so" 2>/dev/null \
+    || chcon u:object_r:system_file:s0 "$so" 2>/dev/null \
+    || true
+done
+chmod 0755 "$MODDIR/daemon" "$MODDIR/$ABI/inject" "$MODDIR/$ABI/teesim-uds" "$MODDIR/$ABI"/libteesim_*.so 2>/dev/null || true
 rm -rf /data/misc/keystore/.teesim 2>/dev/null || true
 
 mkdir -p "$STATE" 2>/dev/null

@@ -251,6 +251,12 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
         return std::nullopt;
     }
 
+    // Stock Android SELinux allows every domain (including keystore) to read/map/execute
+    // system_lib_file (and system_file), avoiding reliance on kernel avc_allow hooks.
+    if (setfilecon(lib_path, "u:object_r:system_lib_file:s0") != 0) {
+        setfilecon(lib_path, "u:object_r:system_file:s0");
+    }
+
     // Open the local library file to get a file descriptor.
     UniqueFd local_lib_fd = open(lib_path, O_RDONLY | O_CLOEXEC);
     if (local_lib_fd == -1) {
@@ -721,6 +727,11 @@ static std::optional<uintptr_t> inject_via_staging(int pid, struct user_regs_str
     if (chmod(staged_path.c_str(), 0644) != 0) {
         PLOGE("inject_via_staging: chmod");
         return std::nullopt;
+    }
+
+    // Ensure the staged copy carries a stock-readable SELinux library label as well.
+    if (setfilecon(staged_path.c_str(), "u:object_r:system_lib_file:s0") != 0) {
+        setfilecon(staged_path.c_str(), "u:object_r:system_file:s0");
     }
 
     // Resolve 'dlopen' in the remote process

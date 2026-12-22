@@ -1,4 +1,4 @@
-// PhaseTEE v1.0.3 — Natural Chinese & English dictionary.
+// PhaseTEE v1.0.4 — Natural Chinese & English dictionary.
 const STORAGE_KEY = "teesim_lang";
 
 export const MESSAGES = {
@@ -49,6 +49,8 @@ export const MESSAGES = {
     "apps.filter_selected": "已选 {n}",
     "apps.filter_user": "用户应用",
     "apps.filter_system": "系统应用",
+    "apps.select_all_visible": "全选当前",
+    "apps.clear_visible": "取消全选当前",
     "apps.manual_add": "手动添加",
     "apps.manual_placeholder": "输入包名、com.foo@10 或 uid:10123",
     "apps.auto_include": "自动纳入新安装应用",
@@ -57,6 +59,8 @@ export const MESSAGES = {
     "apps.dirty_n": "已修改 {n} 项",
     "apps.save_apply": "保存并应用",
     "apps.saved": "配置已保存并生效",
+    "apps.save_failed": "保存失败：{error}",
+    "apps.rescan_failed": "配置已保存，但重新扫描失败：{error}",
     "apps.discard": "还原",
     "apps.empty": "没有匹配的应用",
     "apps.no_config": "尚未找到配置文件，已初始化默认配置",
@@ -131,6 +135,8 @@ export const MESSAGES = {
     "settings.os_version": "系统版本 (OS Version)",
     "settings.overrides_save": "保存高级配置",
     "settings.saved": "设置已保存",
+    "settings.save_failed": "保存失败：{error}",
+    "settings.rescan_failed": "设置已保存，但重新扫描失败：{error}",
     "settings.logs_title": "运行日志与诊断",
     "settings.logs_open": "打开运行日志",
     "settings.logs_pause": "暂停",
@@ -142,7 +148,7 @@ export const MESSAGES = {
     "settings.appearance_title": "外观与语言",
     "settings.theme": "深色主题",
     "settings.language": "界面语言",
-    "settings.about": "PhaseTEE v1.0.3 · 基于 JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.0.4 · 基于 JingMatrix/TEESimulator",
   },
   "en": {
     "app.title": "PhaseTEE",
@@ -191,6 +197,8 @@ export const MESSAGES = {
     "apps.filter_selected": "Selected {n}",
     "apps.filter_user": "User Apps",
     "apps.filter_system": "System Apps",
+    "apps.select_all_visible": "Select Visible",
+    "apps.clear_visible": "Clear Visible",
     "apps.manual_add": "Add Manually",
     "apps.manual_placeholder": "Package, com.foo@10, or uid:10123",
     "apps.auto_include": "Auto-include new apps",
@@ -199,6 +207,8 @@ export const MESSAGES = {
     "apps.dirty_n": "{n} changed",
     "apps.save_apply": "Save & Apply",
     "apps.saved": "Saved and applied",
+    "apps.save_failed": "Save failed: {error}",
+    "apps.rescan_failed": "Saved, but rescan failed: {error}",
     "apps.discard": "Revert",
     "apps.empty": "No matching apps",
     "apps.no_config": "No config found; seeded default profile",
@@ -273,6 +283,8 @@ export const MESSAGES = {
     "settings.os_version": "OS Version",
     "settings.overrides_save": "Save Advanced Settings",
     "settings.saved": "Settings saved",
+    "settings.save_failed": "Save failed: {error}",
+    "settings.rescan_failed": "Settings saved, but rescan failed: {error}",
     "settings.logs_title": "Runtime Logs & Diagnostics",
     "settings.logs_open": "Open Runtime Logs",
     "settings.logs_pause": "Pause",
@@ -284,7 +296,7 @@ export const MESSAGES = {
     "settings.appearance_title": "Appearance & Language",
     "settings.theme": "Dark Theme",
     "settings.language": "Language",
-    "settings.about": "PhaseTEE v1.0.3 · Based on JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.0.4 · Based on JingMatrix/TEESimulator",
   },
 };
 

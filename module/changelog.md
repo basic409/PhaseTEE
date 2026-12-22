@@ -1,10 +1,10 @@
 ### 更新内容
 
-- **修复「选择应用」页面空白 Bug**
-  - 修复 `apps-view.js` 中 `promptNewProfile` / `promptManualAdd` 等处理器在初始化前被引用触发 `ReferenceError` 导致「选择应用」页无法渲染的问题。
-  - 补齐手动添加弹窗缺失的 `common.add` 中英文文案，加载期间增加加载占位提示；列表默认按「已选应用 → 用户应用 → 系统应用」排序，便于快速查找与勾选。
-  - 补充 WebUI 视图渲染与 i18n 键完整性自动化测试，防止此类运行时空白回归。
+- **应用选择与保存链路修复**
+  - 选择应用页新增「全选当前 / 取消全选当前」，按当前筛选和搜索范围批量选择，并统一共享 UID 多包应用的 token 处理。
+  - 保存并应用增加互斥状态、异常捕获与失败反馈，失败时保留未保存选择；配置写盘成功后单独提示 `/rescan` 失败原因。
+  - 设置页 Keybox 启用、模式切换、系统属性开关与高级配置保存统一检查 `saveConfig` 返回值，失败恢复旧配置并显示错误，不再假成功。
 
 ### 校验
-- WebUI 单元测试与视图渲染冒烟测试：`node --test module/webroot/tests/domain.test.mjs` (5/5 pass)
+- WebUI 单元测试与视图渲染冒烟测试：`node --test module/webroot/tests/domain.test.mjs`
 - 全部 JS 模块语法检查与 LF 行尾校验通过

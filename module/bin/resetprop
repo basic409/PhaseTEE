@@ -45,4 +45,13 @@ bin=$(prctl_bin) || {
 if [ "$DELETE_MODE" -eq 1 ]; then
   exec "$bin" prop unset "$name"
 fi
-exec "$bin" prop set "$name" "$value"
+out=$("$bin" prop set "$name" "$value")
+rc=$?
+[ -n "$out" ] && printf '%s\n' "$out"
+[ "$rc" -ne 0 ] && exit "$rc"
+case "$out" in
+*'"hits":0'*)
+  exit 1
+  ;;
+esac
+exit 0

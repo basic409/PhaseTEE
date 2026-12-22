@@ -22,6 +22,7 @@ object Updater {
     private fun currentCode(): Int {
         for (p in
             listOf(
+                "/data/adb/phaseroot/modules/phasetee/module.prop",
                 "/data/adb/modules/teesim/module.prop",
                 "/data/adb/modules_update/teesim/module.prop",
             )) {
@@ -41,6 +42,7 @@ object Updater {
     fun currentVersion(): String {
         for (p in
             listOf(
+                "/data/adb/phaseroot/modules/phasetee/module.prop",
                 "/data/adb/modules/teesim/module.prop",
                 "/data/adb/modules_update/teesim/module.prop",
             )) {

@@ -46,6 +46,7 @@ export function createAppsView(mount, ctx) {
   let query = "";
   let selected = new Set();
   let dirty = false;
+  let saving = false;
 
   async function load() {
     if (apps.length === 0) {
@@ -164,9 +165,17 @@ export function createAppsView(mount, ctx) {
       ),
       h("div", { class: "chips-row" },
         filterChips,
-        h("div", { style: "display:flex;align-items:center;gap:6px;flex-shrink:0" },
-          h("span", { class: "muted", style: "font-size:11px", text: t("apps.auto_include") }),
-          autoToggle,
+        h("div", { class: "chips-actions" },
+          h("button", {
+            class: "btn btn-sm select-all-btn",
+            type: "button",
+            text: t("apps.select_all_visible"),
+            onClick: selectVisible,
+          }),
+          h("div", { style: "display:flex;align-items:center;gap:6px;flex-shrink:0" },
+            h("span", { class: "muted", style: "font-size:11px", text: t("apps.auto_include") }),
+            autoToggle,
+          ),
         ),
       ),
     );
@@ -184,24 +193,35 @@ export function createAppsView(mount, ctx) {
             class: "btn btn-sm btn-ghost",
             type: "button",
             text: t("apps.discard"),
-            onClick: () => { syncSelectedFromProfile(); render(); },
+            disabled: saving,
+            onClick: () => { if (saving) return; syncSelectedFromProfile(); render(); },
           }),
           h("button", {
             class: "btn btn-sm btn-primary",
             type: "button",
-            text: t("apps.save_apply"),
+            text: saving ? t("common.loading") : t("apps.save_apply"),
+            disabled: saving,
             onClick: saveAndApply,
           }),
         ),
       );
     }
 
-    function renderList() {
-      listHost.innerHTML = "";
+    function tokensForRow(app) {
+      const pkgs = Array.isArray(app?.packages) ? app.packages : [];
+      return [...new Set(pkgs.filter(Boolean).map((pkg) => entryToken(pkg, app?.userId || 0)))];
+    }
+
+    function isRowSelected(app) {
+      const tokens = tokensForRow(app);
+      return tokens.length > 0 && tokens.every((tk) => selected.has(tk));
+    }
+
+    function filteredRows() {
       const q = query.trim().toLowerCase();
-      const rows = apps.filter((a) => {
+      return apps.filter((a) => {
         const pkgs = Array.isArray(a.packages) ? a.packages : [];
-        const tokens = pkgs.map((p) => entryToken(p, a.userId || 0));
+        const tokens = tokensForRow(a);
         if (filter === "selected" && !tokens.some((tk) => selected.has(tk))) return false;
         if (filter === "user" && a.system) return false;
         if (filter === "system" && !a.system) return false;
@@ -209,6 +229,23 @@ export function createAppsView(mount, ctx) {
         const hay = [a.label, ...pkgs, String(a.uid || "")].join(" ").toLowerCase();
         return hay.includes(q);
       });
+    }
+
+    function rowTokens(rows) {
+      const tokens = new Set();
+      for (const app of rows) {
+        for (const tk of tokensForRow(app)) tokens.add(tk);
+      }
+      return [...tokens];
+    }
+
+    function renderList() {
+      listHost.innerHTML = "";
+      const rows = filteredRows();
+      const visibleTokens = rowTokens(rows);
+      const allVisibleSelected = visibleTokens.length > 0 && visibleTokens.every((tk) => selected.has(tk));
+      const selectAllBtn = toolbar.querySelector(".select-all-btn");
+      if (selectAllBtn) selectAllBtn.textContent = t(allVisibleSelected ? "apps.clear_visible" : "apps.select_all_visible");
 
       if (rows.length === 0) {
         listHost.appendChild(h("div", { class: "card empty-state", text: t("apps.empty") }));
@@ -216,9 +253,7 @@ export function createAppsView(mount, ctx) {
       }
 
       const rankOf = (app) => {
-        const pkgs = Array.isArray(app.packages) && app.packages.length ? app.packages : [""];
-        const isSel = pkgs.some((p) => selected.has(entryToken(p, app.userId || 0)));
-        if (isSel) return 0;
+        if (isRowSelected(app)) return 0;
         return app.system ? 2 : 1;
       };
       rows.sort((a, b) => {
@@ -233,9 +268,9 @@ export function createAppsView(mount, ctx) {
       for (const app of rows) {
         const pkgs = Array.isArray(app.packages) && app.packages.length ? app.packages : [""];
         const pkg = pkgs[0];
-        const token = entryToken(pkg, app.userId || 0);
+        const tokens = tokensForRow(app);
         const label = app.label || pkg;
-        const isSel = selected.has(token);
+        const isSel = isRowSelected(app);
 
         const img = h("img", { alt: "", loading: "lazy" });
         img.dataset.iconPkg = pkg;
@@ -281,9 +316,11 @@ export function createAppsView(mount, ctx) {
           check,
         );
         row.addEventListener("click", () => {
-          if (selected.has(token)) selected.delete(token);
-          else selected.add(token);
-          const nowSel = selected.has(token);
+          const nowSel = !isRowSelected(app);
+          for (const tk of tokens) {
+            if (nowSel) selected.add(tk);
+            else selected.delete(tk);
+          }
           row.classList.toggle("selected", nowSel);
           dirty = true;
           updateSaveBar();
@@ -380,27 +417,57 @@ export function createAppsView(mount, ctx) {
       });
     }
 
-    async function saveAndApply() {
-      const p = config.profiles[activeProfile];
-      p.apps = [...selected];
-      if (!p.patchLevel) {
-        p.patchLevel = { system: "system_property", vendor: "system_property", boot: "system_property" };
-      }
-      const check = validateConfig(config);
-      if (!check.ok) {
-        toast(check.errors[0]?.msg || "Invalid config");
+    function selectVisible() {
+      const tokens = rowTokens(filteredRows());
+      if (tokens.length === 0) {
+        toast(t("apps.empty"));
         return;
       }
-      const saved = await ctx.saveConfig(config);
-      if (!saved || !saved.ok) {
-        toast(saved?.error || "Save failed");
-        return;
+      const allSelected = tokens.every((tk) => selected.has(tk));
+      for (const tk of tokens) {
+        if (allSelected) selected.delete(tk);
+        else selected.add(tk);
       }
-      dirty = false;
-      updateSaveBar();
-      await keyAdmin("rescan").catch(() => {});
-      toast(t("apps.saved"));
+      dirty = true;
       render();
+    }
+
+    async function saveAndApply() {
+      if (saving) return;
+      saving = true;
+      updateSaveBar();
+      try {
+        const p = config.profiles[activeProfile];
+        p.apps = [...selected];
+        if (!p.patchLevel) {
+          p.patchLevel = { system: "system_property", vendor: "system_property", boot: "system_property" };
+        }
+        const check = validateConfig(config);
+        if (!check.ok) {
+          toast(t("apps.save_failed", { error: check.errors[0]?.msg || "Invalid config" }));
+          return;
+        }
+        const saved = await ctx.saveConfig(config);
+        if (!saved || !saved.ok) {
+          toast(t("apps.save_failed", { error: saved?.error || "Save failed" }));
+          return;
+        }
+        dirty = false;
+        let rescanError = "";
+        try {
+          await keyAdmin("rescan");
+        } catch (err) {
+          rescanError = err && err.message ? err.message : String(err || "rescan failed");
+        }
+        if (rescanError) toast(t("apps.rescan_failed", { error: rescanError }));
+        else toast(t("apps.saved"));
+        render();
+      } catch (err) {
+        toast(t("apps.save_failed", { error: err && err.message ? err.message : String(err || "Save failed") }));
+      } finally {
+        saving = false;
+        updateSaveBar();
+      }
     }
 
     mount.append(

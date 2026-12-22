@@ -150,8 +150,10 @@ object Report {
 
     /** Other installed modules: a frequent cause, and invisible from our own log. */
     private fun modulesSnapshot(): String {
-        val root = File("/data/adb/modules")
-        val dirs = root.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name } ?: emptyList()
+        val dirs =
+            listOf(File("/data/adb/phaseroot/modules"), File("/data/adb/modules")).firstNotNullOfOrNull { root ->
+                root.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.takeIf { it.isNotEmpty() }
+            } ?: emptyList()
         if (dirs.isEmpty()) return "<no modules directory>\n"
         return dirs.joinToString("\n") { dir ->
             val prop = File(dir, "module.prop")
@@ -160,7 +162,12 @@ object Report {
                     prop.readLines().firstOrNull { it.startsWith("version=") }?.substringAfter("=")
                 }
                     .getOrNull() ?: "?"
-            val disabled = if (File(dir, "disable").exists()) " (disabled)" else ""
+            val disabled =
+                if (File(dir, "disable").exists() || File(dir, "disabled").exists()) {
+                    " (disabled)"
+                } else {
+                    ""
+                }
             "${dir.name} $version$disabled"
         } + "\n"
     }
@@ -199,6 +206,7 @@ object Report {
     private fun installFloorMs(): Long {
         for (p in
             listOf(
+                "/data/adb/phaseroot/modules/phasetee/module.prop",
                 "/data/adb/modules/teesim/module.prop",
                 "/data/adb/modules_update/teesim/module.prop",
             )) {

@@ -30,6 +30,9 @@ function makeDomEnv(pkgPayload, configObj) {
       this.dataset = {};
       this.style = {};
       this.hidden = false;
+      this.textContent = "";
+      this.className = "";
+      this.listeners = {};
       this.classList = {
         add() {},
         remove() {},
@@ -41,9 +44,15 @@ function makeDomEnv(pkgPayload, configObj) {
     getAttribute(k) { return this.attrs[k] ?? null; }
     appendChild(c) { this.children.push(c); return c; }
     append(...cs) { this.children.push(...cs); }
-    addEventListener() {}
+    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
     remove() {}
-    querySelector() { return new El("div"); }
+    querySelector(sel) {
+      if (sel.startsWith(".")) {
+        const cls = sel.slice(1);
+        return findEl(this, (el) => String(el.className || "").split(/\s+/).includes(cls));
+      }
+      return null;
+    }
     querySelectorAll() { return []; }
     scrollIntoView() {}
     set innerHTML(v) { this.children = []; }
@@ -67,10 +76,12 @@ function makeDomEnv(pkgPayload, configObj) {
         if (cmd.includes("/packages")) out = JSON.stringify(pkgPayload);
         else if (cmd.includes("admin.token")) out = "tok";
         else if (cmd.includes("config.json")) out = JSON.stringify(configObj);
+        else if (cmd.includes("/rescan")) out = JSON.stringify({ ok: true });
         setTimeout(() => globalThis.window[cb](0, out, ""), 1);
       },
     },
   };
+  return { El, byId };
 }
 
 test("i18n dictionary parity and natural terminology", () => {
@@ -198,4 +209,179 @@ test("views mount and render without runtime errors", async () => {
   const settingsMount = document.createElement("section");
   await createSettingsView(settingsMount, ctx).load();
   assert.ok(settingsMount.children.length > 0, "settings view should mount content");
+});
+
+function findEl(root, predicate) {
+  if (!root) return null;
+  if (predicate(root)) return root;
+  for (const child of root.children || []) {
+    const hit = findEl(child, predicate);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function clickEl(el) {
+  return Promise.all((el.listeners.click || []).map((fn) => fn()));
+}
+
+test("apps view select-visible and save error handling", async () => {
+  const sampleConfig = {
+    version: 1,
+    profiles: {
+      default: {
+        keybox: "keybox.xml",
+        mode: "patch",
+        apps: ["com.example.selected"],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const samplePackages = {
+    ok: true,
+    apps: [
+      { uid: 10001, userId: 0, packages: ["com.android.systemui"], label: "System UI", system: true },
+      { uid: 10002, userId: 0, packages: ["com.example.selected"], label: "Selected App", system: false },
+      { uid: 10003, userId: 0, packages: ["com.example.user"], label: "User App", system: false },
+    ],
+  };
+  const { El, byId } = makeDomEnv(samplePackages, sampleConfig);
+  const toastEl = new El("div");
+  byId.set("toast", toastEl);
+  const rescanLog = [];
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    if (cmd.includes("/rescan")) {
+      rescanLog.push(cmd);
+      setTimeout(() => globalThis.window[cb](0, JSON.stringify({ ok: true }), ""), 1);
+      return;
+    }
+    let out = "{}";
+    if (cmd.includes("/packages")) out = JSON.stringify(samplePackages);
+    else if (cmd.includes("admin.token")) out = "tok";
+    else if (cmd.includes("config.json")) out = JSON.stringify(sampleConfig);
+    setTimeout(() => globalThis.window[cb](0, out, ""), 1);
+  };
+  const savedConfigs = [];
+  let saveImpl = async (config) => {
+    savedConfigs.push(JSON.parse(JSON.stringify(config)));
+    return { ok: true };
+  };
+  const ctx = {
+    refreshStatus: async () => ({ daemonRunning: true, hookActive: true, hook: "keymint" }),
+    loadConfig: async () => ({ ok: true, config: sampleConfig }),
+    saveConfig: (config) => saveImpl(config),
+    openApps() {},
+    openKeysSheet() {},
+    openLogsSheet() {},
+    openKeyboxImport() {},
+    openKeyboxInspect() {},
+  };
+  const { createAppsView } = await import("../js/views/apps-view.js");
+  const mount = document.createElement("section");
+  await createAppsView(mount, ctx).load();
+  const toolbar = mount.children[1];
+  const selectAllBtn = findEl(toolbar, (el) => String(el.className || "").includes("select-all-btn"));
+  assert.ok(selectAllBtn, "select-all button should render");
+
+  await clickEl(selectAllBtn);
+  let saveBar = mount.children[3];
+  assert.equal(saveBar.hidden, false, "select-all should mark config dirty");
+  assert.equal(findEl(saveBar, (el) => el.textContent === "已修改 3 项")?.textContent, "已修改 3 项");
+  assert.equal(findEl(mount.children[1], (el) => String(el.className || "").includes("select-all-btn"))?.textContent, "取消全选当前");
+
+  await clickEl(findEl(mount.children[1], (el) => String(el.className || "").includes("select-all-btn")));
+  saveBar = mount.children[3];
+  assert.equal(findEl(saveBar, (el) => el.textContent === "已修改 0 项")?.textContent, "已修改 0 项");
+  assert.equal(findEl(mount.children[1], (el) => String(el.className || "").includes("select-all-btn"))?.textContent, "全选当前");
+
+  await clickEl(findEl(mount.children[1], (el) => String(el.className || "").includes("select-all-btn")));
+  saveBar = mount.children[3];
+  const saveBtn = findEl(saveBar, (el) => el.textContent === "保存并应用");
+  assert.ok(saveBtn, "save button should render");
+  saveImpl = async () => { throw new Error("disk busy"); };
+  await clickEl(saveBtn);
+  saveBar = mount.children[3];
+  assert.equal(saveBar.hidden, false, "failed save should keep dirty state");
+  assert.equal(toastEl.textContent, "保存失败：disk busy");
+
+  saveImpl = async (config) => {
+    savedConfigs.push(JSON.parse(JSON.stringify(config)));
+    return { ok: true };
+  };
+  await clickEl(findEl(saveBar, (el) => el.textContent === "保存并应用"));
+  saveBar = mount.children[3];
+  assert.equal(saveBar.hidden, true, "successful save should clear dirty state");
+  assert.equal(rescanLog.length, 1, "successful save should request daemon rescan");
+  assert.equal(savedConfigs.length, 1);
+  assert.deepEqual([...savedConfigs[0].profiles.default.apps].sort(), ["com.android.systemui", "com.example.selected", "com.example.user"].sort());
+  assert.equal(toastEl.textContent, "配置已保存并生效");
+});
+
+test("settings view keybox save failure restores config and reports error", async () => {
+  const sampleConfig = {
+    version: 1,
+    profiles: {
+      default: {
+        keybox: "keybox.xml",
+        mode: "patch",
+        apps: ["com.example.selected"],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const { El, byId } = makeDomEnv({ ok: true, apps: [] }, sampleConfig);
+  const toastEl = new El("div");
+  byId.set("toast", toastEl);
+  const originalExec = globalThis.window.ksu.exec;
+  let rescanCalls = 0;
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    if (cmd.includes("/rescan")) {
+      rescanCalls++;
+      setTimeout(() => globalThis.window[cb](0, JSON.stringify({ ok: true }), ""), 1);
+      return;
+    }
+    if (cmd.includes("*.xml")) {
+      setTimeout(() => globalThis.window[cb](0, "keybox.xml\nnew.xml\n", ""), 1);
+      return;
+    }
+    if (cmd.includes("config.json")) {
+      setTimeout(() => globalThis.window[cb](0, JSON.stringify(sampleConfig), ""), 1);
+      return;
+    }
+    originalExec(cmd, _opt, cb);
+  };
+  let saveCalls = 0;
+  let saveImpl = async () => {
+    saveCalls++;
+    return { ok: false, error: "write denied" };
+  };
+  const ctx = {
+    loadConfig: async () => ({ ok: true, config: JSON.parse(JSON.stringify(sampleConfig)) }),
+    saveConfig: (config) => saveImpl(config),
+    openLogsSheet() {},
+  };
+  const { createSettingsView } = await import("../js/views/settings-view.js");
+  const mount = document.createElement("section");
+  await createSettingsView(mount, ctx).load();
+  const useBtn = findEl(mount, (el) => el.textContent === "启用");
+  assert.ok(useBtn, "keybox use button should render");
+  await clickEl(useBtn);
+  assert.equal(saveCalls, 1);
+  assert.equal(rescanCalls, 0, "failed save should not rescan");
+  assert.equal(toastEl.textContent, "保存失败：write denied");
+  assert.equal(sampleConfig.profiles.default.keybox, "keybox.xml");
+
+  saveImpl = async (config) => {
+    saveCalls++;
+    sampleConfig.profiles.default.keybox = config.profiles.default.keybox;
+    return { ok: true };
+  };
+  const useAgain = findEl(mount, (el) => el.textContent === "启用");
+  assert.ok(useAgain, "keybox use button should render again after rollback");
+  await clickEl(useAgain);
+  assert.equal(saveCalls, 2);
+  assert.equal(rescanCalls, 1, "successful save should rescan daemon");
+  assert.equal(toastEl.textContent, "设置已保存");
+  assert.equal(sampleConfig.profiles.default.keybox, "new.xml");
+  globalThis.window.ksu.exec = originalExec;
 });

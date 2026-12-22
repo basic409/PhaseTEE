@@ -32,6 +32,37 @@ export function createSettingsView(mount, ctx) {
     return config.profiles.default;
   }
 
+  function cloneConfig() {
+    return config ? JSON.parse(JSON.stringify(config)) : null;
+  }
+
+  async function commitConfig(previousConfig) {
+    try {
+      const saved = await ctx.saveConfig(config);
+      if (!saved || !saved.ok) {
+        if (previousConfig) config = previousConfig;
+        toast(t("settings.save_failed", { error: saved?.error || "Save failed" }));
+        render();
+        return false;
+      }
+      let rescanError = "";
+      try {
+        await keyAdmin("rescan");
+      } catch (err) {
+        rescanError = err && err.message ? err.message : String(err || "rescan failed");
+      }
+      if (rescanError) toast(t("settings.rescan_failed", { error: rescanError }));
+      else toast(t("settings.saved"));
+      render();
+      return true;
+    } catch (err) {
+      if (previousConfig) config = previousConfig;
+      toast(t("settings.save_failed", { error: err && err.message ? err.message : String(err || "Save failed") }));
+      render();
+      return false;
+    }
+  }
+
   function openImportSheet() {
     const nameInput = h("input", { class: "input mono", value: "keybox.xml" });
     const fileInput = h("input", { type: "file", accept: ".xml,text/xml,application/xml" });
@@ -151,11 +182,9 @@ export function createSettingsView(mount, ctx) {
             text: t("settings.keybox_use"),
             onClick: async () => {
               if (!p) return;
+              const previous = cloneConfig();
               p.keybox = name;
-              await ctx.saveConfig(config);
-              await keyAdmin("rescan").catch(() => {});
-              toast(t("settings.saved"));
-              render();
+              await commitConfig(previous);
             },
           }) : null,
           h("button", {
@@ -202,11 +231,9 @@ export function createSettingsView(mount, ctx) {
               type: "button",
               text: m === "patch" ? t("apps.mode_patch") : t("apps.mode_generation"),
               onClick: async () => {
+                const previous = cloneConfig();
                 p.mode = m;
-                await ctx.saveConfig(config);
-                await keyAdmin("rescan").catch(() => {});
-                toast(t("settings.saved"));
-                render();
+                await commitConfig(previous);
               },
             })),
           ),
@@ -218,10 +245,9 @@ export function createSettingsView(mount, ctx) {
           h("div", { class: "setting-desc", text: t("settings.apply_props_desc") }),
         ),
         toggleSwitch(!!p.applyProperties, async (v) => {
+          const previous = cloneConfig();
           p.applyProperties = v;
-          await ctx.saveConfig(config);
-          await keyAdmin("rescan").catch(() => {});
-          toast(t("settings.saved"));
+          await commitConfig(previous);
         }),
       ) : null,
       ...rkpRows.map((row) => {
@@ -285,6 +311,7 @@ export function createSettingsView(mount, ctx) {
           type: "button",
           text: t("settings.overrides_save"),
           onClick: async () => {
+            const previous = cloneConfig();
             p.patchLevel = {
               system: advFields.patchSystem.value.trim(),
               vendor: advFields.patchVendor.value.trim(),
@@ -298,9 +325,7 @@ export function createSettingsView(mount, ctx) {
             p.serial = advFields.serial.value.trim();
             p.verifiedBootHash = advFields.verifiedBootHash.value.trim();
             p.osVersion = advFields.osVersion.value.trim();
-            await ctx.saveConfig(config);
-            await keyAdmin("rescan").catch(() => {});
-            toast(t("settings.saved"));
+            await commitConfig(previous);
           },
         }),
       ) : null,

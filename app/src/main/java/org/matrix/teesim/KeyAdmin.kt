@@ -450,7 +450,7 @@ object KeyAdmin {
                         method == "POST" && path == "/rkp/delete" -> rkpAction("delete", query)
                         method == "POST" && path == "/rkp/restore" -> rkpAction("restore", query)
                         method == "POST" && path == "/usage/clear" -> usageClear()
-                        method == "POST" && path == "/keys/db/delete" -> deleteDbKeys(query)
+                        method == "POST" && path == "/keys/db/delete" -> deleteDbKeys(query, requestBody)
                         method == "GET" && path == "/keys/inspect" ->
                             inspect(query["alias"] ?: error("alias required"))
                         method == "POST" && path == "/keys/delete" ->
@@ -565,8 +565,23 @@ object KeyAdmin {
      * no-op rather than a hazard. Deleting an attestation key just makes the app re-create (and
      * re-attest) it.
      */
-    private fun deleteDbKeys(query: Map<String, String>): JSONObject {
-        val raw = query["ids"] ?: error("ids required")
+    private fun deleteDbKeys(query: Map<String, String>, body: String = ""): JSONObject {
+        var raw = query["ids"].orEmpty().trim()
+        if (raw.isEmpty() && body.isNotBlank()) {
+            val trimmed = body.trim()
+            if (trimmed.startsWith("{")) {
+                val obj = runCatching { JSONObject(trimmed) }.getOrNull()
+                val arr = obj?.optJSONArray("ids")
+                if (arr != null) {
+                    val parts = ArrayList<String>(arr.length())
+                    for (i in 0 until arr.length()) parts.add(arr.optLong(i).toString())
+                    raw = parts.joinToString(",")
+                }
+            } else {
+                raw = trimmed
+            }
+        }
+        if (raw.isEmpty()) return JSONObject().put("ok", false).put("error", "ids required")
         val ids = raw.split(",").mapNotNull { it.trim().toLongOrNull() }
         if (ids.isEmpty()) return JSONObject().put("ok", false).put("error", "no valid ids")
         val n = KeystoreDb.deleteKeys(targetUidToPackage().keys, ids)

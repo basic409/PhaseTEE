@@ -129,6 +129,81 @@ object Keystore2Service {
     }
 
     /**
+     * Delete a batch of keyentry ids in one connection, returning the ids successfully deleted.
+     * Used by the owner-scoped batch helper so we don't spawn one ART JVM per key.
+     */
+    fun deleteKeysByIds(keyIds: List<Long>): Set<Long> {
+        if (keyIds.isEmpty()) return emptySet()
+        val svc = connect() ?: return emptySet()
+        val deleted = LinkedHashSet<Long>()
+        val method = svc.iface.getMethod("deleteKey", svc.descriptorClass)
+        for (keyId in keyIds) {
+            try {
+                method.invoke(svc.service, svc.keyIdDescriptor(keyId))
+                deleted.add(keyId)
+            } catch (e: Throwable) {
+                val cause = (e as? InvocationTargetException)?.targetException ?: e
+                SystemLogger.warning(
+                    "Keystore2Service.deleteKeysByIds: keyId=$keyId failed: ${cause.javaClass.simpleName}: ${cause.message}"
+                )
+            }
+        }
+        return deleted
+    }
+
+    /**
+     * Delete a batch of keyentry ids as their owning app [uid] in ONE child process (instead of
+     * spawning one JVM per key). Returns the set of ids deleted successfully.
+     */
+    fun deleteKeysByIdsAsUid(uid: Int, keyIds: List<Long>): Set<Long> {
+        if (keyIds.isEmpty()) return emptySet()
+        val cp = System.getProperty("java.class.path")
+        if (cp.isNullOrEmpty()) return emptySet()
+        var tempFile: java.io.File? = null
+        val idsArg = if (keyIds.size <= 64) {
+            keyIds.joinToString(",")
+        } else {
+            val f = java.io.File(Const.DATA_DIR, ".delbatch-$uid-${System.nanoTime()}.tmp")
+            f.writeText(keyIds.joinToString(","))
+            tempFile = f
+            "@" + f.absolutePath
+        }
+        return try {
+            val cmd =
+                listOf(
+                    "/system/bin/app_process",
+                    "-Djava.class.path=$cp",
+                    "/",
+                    "--nice-name=teesim-del-batch",
+                    "org.matrix.teesim.App",
+                    "del-batch",
+                    uid.toString(),
+                    idsArg,
+                )
+            val p = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val lines = p.inputStream.bufferedReader().readLines()
+            p.waitFor()
+            val code = p.exitValue()
+            val okLine = lines.lastOrNull { it.startsWith("DEL_OK=") }
+            val out = okLine?.removePrefix("DEL_OK=")?.trim().orEmpty()
+            SystemLogger.info(
+                "Keystore2Service.deleteKeysByIdsAsUid: uid=$uid count=${keyIds.size} child exit $code ok=${out.take(120)}"
+            )
+            if (out.isEmpty()) emptySet() else out.split(",").mapNotNull { it.trim().toLongOrNull() }.toSet()
+        } catch (e: Throwable) {
+            SystemLogger.warning(
+                "Keystore2Service.deleteKeysByIdsAsUid: uid=$uid spawn failed",
+                e,
+            )
+            emptySet()
+        } finally {
+            try {
+                tempFile?.delete()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    /**
      * Delete keyentry [keyId] as its owning app [uid] — the owner-scoped delete (see
      * [spawnOwnerOp]). Only the owner's delete evicts keystore2's cache, so a direct database
      * delete is the caller's fallback. Returns 0 deleted, 1 keystore2 refused, 2 could-not-seteuid,

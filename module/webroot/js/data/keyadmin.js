@@ -90,7 +90,7 @@ export async function keyAdmin(action, args = {}) {
     case "rkpList": return request("GET", "/rkp");
     case "rkpDelete": return request("POST", "/rkp/delete" + rkpNameQuery(args));
     case "rkpRestore": return request("POST", "/rkp/restore" + rkpNameQuery(args));
-    case "keysDbDelete": return request("POST", "/keys/db/delete" + idsQuery(args));
+    case "keysDbDelete": return request("POST", "/keys/db/delete", JSON.stringify({ ids: (args && args.ids) || [] }));
     case "inspect": return request("GET", "/keys/inspect" + aliasQuery(args));
     case "delete": return request("POST", "/keys/delete" + aliasQuery(args));
     case "logs": return request("GET", "/logs" + logsQuery(args));

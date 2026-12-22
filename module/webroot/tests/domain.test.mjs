@@ -5,22 +5,31 @@ import { emptyConfig, emptyProfile, entryToken, splitEntry, APP_ENTRY_RE } from 
 import { validateConfig, validateProfile } from "../js/domain/validate.js";
 import { safeName } from "../js/data/keybox-io.js";
 
-test("i18n dictionary parity between zh-CN and en", () => {
+test("i18n dictionary parity and natural terminology", () => {
   const zh = Object.keys(MESSAGES["zh-CN"]).sort();
   const en = Object.keys(MESSAGES["en"]).sort();
   assert.deepEqual(en, zh);
-  assert.equal(t("nav.overview"), "总览");
+  assert.equal(t("nav.home"), "主页");
+  assert.equal(t("nav.apps"), "选择应用");
+  assert.equal(t("nav.settings"), "设置");
+  // Keybox must stay Keybox, never 密钥盒
+  for (const v of Object.values(MESSAGES["zh-CN"])) {
+    assert.ok(!String(v).includes("密钥盒"), `unexpected 密钥盒 in: ${v}`);
+  }
   setLang("en");
   assert.equal(getLang(), "en");
-  assert.equal(t("nav.overview"), "Overview");
+  assert.equal(t("nav.home"), "Home");
   setLang("zh-CN");
 });
 
-test("schema and config validation", () => {
+test("schema defaults and config validation", () => {
   const cfg = emptyConfig();
   assert.equal(validateConfig(cfg).ok, true);
 
   const p = emptyProfile();
+  assert.equal(p.patchLevel.system, "system_property");
+  assert.equal(p.patchLevel.vendor, "system_property");
+  assert.equal(p.patchLevel.boot, "system_property");
   p.keybox = "keybox.xml";
   p.apps = ["com.example.app", "com.foo@10", "uid:10123"];
   p.mode = "patch";

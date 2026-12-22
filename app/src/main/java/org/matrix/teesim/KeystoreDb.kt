@@ -243,6 +243,35 @@ object KeystoreDb {
      * cannot remove falls back to a direct database delete, which is logged and takes effect once
      * keystore2 next restarts. Returns the number removed; 0 on failure.
      */
+    private fun deleteByOwnerBatched(entries: List<Pair<Long, Int>>): Pair<Int, List<Long>> {
+        if (entries.isEmpty()) return 0 to emptyList()
+        val byUid = entries.groupBy({ it.second }, { it.first })
+        val deletedIds = java.util.Collections.synchronizedSet(HashSet<Long>())
+        if (byUid.size == 1) {
+            val (uid, uidIds) = byUid.entries.first()
+            deletedIds.addAll(Keystore2Service.deleteKeysByIdsAsUid(uid, uidIds))
+        } else {
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(minOf(4, byUid.size))
+            try {
+                val tasks = byUid.map { (uid, uidIds) ->
+                    pool.submit { deletedIds.addAll(Keystore2Service.deleteKeysByIdsAsUid(uid, uidIds)) }
+                }
+                for (t in tasks) {
+                    try {
+                        t.get()
+                    } catch (_: Throwable) {}
+                }
+            } finally {
+                pool.shutdown()
+            }
+        }
+        val fallback = ArrayList<Long>()
+        for ((id, _) in entries) {
+            if (!deletedIds.contains(id)) fallback.add(id)
+        }
+        return deletedIds.size to fallback
+    }
+
     fun deleteKeys(targets: Set<Int>, ids: List<Long>): Int {
         if (!available() || ids.isEmpty() || targets.isEmpty()) return 0
 
@@ -254,11 +283,8 @@ object KeystoreDb {
             )
         if (eligible.isEmpty()) return 0
 
-        var deleted = 0
-        val dbFallback = ArrayList<Long>()
-        for ((id, uid) in eligible) {
-            if (Keystore2Service.deleteKeyByIdAsUid(id, uid) == 0) deleted++ else dbFallback.add(id)
-        }
+        val (viaOwner, dbFallback) = deleteByOwnerBatched(eligible)
+        var deleted = viaOwner
 
         if (dbFallback.isNotEmpty()) {
             SystemLogger.warning(
@@ -292,12 +318,7 @@ object KeystoreDb {
             "KeystoreDb.deleteTargetAttestKeys: ${keys.size} attest key(s) to clear across ${targets.size} target uid(s)"
         )
 
-        var viaOwner = 0
-        val dbFallback = ArrayList<Long>()
-        for ((id, uid) in keys) {
-            if (Keystore2Service.deleteKeyByIdAsUid(id, uid) == 0) viaOwner++
-            else dbFallback.add(id)
-        }
+        val (viaOwner, dbFallback) = deleteByOwnerBatched(keys)
         var viaDb = 0
         if (dbFallback.isNotEmpty()) {
             SystemLogger.warning(

@@ -1,63 +1,63 @@
-/* Theme tokens — Light / Dark adaptive */
-:root,
-html[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #0d1117;
-  --bg-elevated: #151b23;
-  --bg-card: #171e27;
-  --bg-card-hover: #1e2733;
-  --bg-input: #10161d;
-  --bg-code: #0b1016;
-  --border: rgba(255, 255, 255, 0.09);
-  --border-strong: rgba(255, 255, 255, 0.16);
-  --text: #eef2f7;
-  --text-2: #9aa7b8;
-  --text-3: #6b788a;
-  --accent: #5b9bff;
-  --accent-soft: rgba(91, 155, 255, 0.14);
-  --accent-ink: #ffffff;
+/* PhaseTEE v1.0.1 — Modern Offline Theme Tokens */
+:root {
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 18px;
+  --radius-lg: 24px;
+  --radius-pill: 999px;
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-theme="dark"] {
+  --bg: #090c12;
+  --bg-glow-1: rgba(56, 189, 248, 0.13);
+  --bg-glow-2: rgba(139, 92, 246, 0.10);
+  --surface: #111622;
+  --surface-2: #171e2e;
+  --surface-3: #202a3f;
+  --surface-glass: rgba(17, 22, 34, 0.86);
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.26);
+  --text: #f1f5f9;
+  --text-2: #94a3b8;
+  --text-3: #64748b;
+  --accent: #38bdf8;
+  --accent-soft: rgba(56, 189, 248, 0.14);
+  --accent-ink: #06121e;
   --ok: #34d399;
   --ok-soft: rgba(52, 211, 153, 0.14);
   --warn: #fbbf24;
   --warn-soft: rgba(251, 191, 36, 0.14);
   --danger: #f87171;
-  --danger-soft: rgba(248, 113, 113, 0.14);
-  --nav-bg: rgba(21, 27, 35, 0.92);
+  --danger-soft: rgba(248, 113, 113, 0.15);
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  --backdrop: rgba(3, 6, 10, 0.68);
+  --shadow-dock: 0 12px 34px rgba(0, 0, 0, 0.55);
 }
 
-html[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f4f6f9;
-  --bg-elevated: #ffffff;
-  --bg-card: #ffffff;
-  --bg-card-hover: #f0f4f8;
-  --bg-input: #eef2f6;
-  --bg-code: #f1f4f8;
+[data-theme="light"] {
+  --bg: #f3f5f9;
+  --bg-glow-1: rgba(14, 165, 233, 0.10);
+  --bg-glow-2: rgba(99, 102, 241, 0.08);
+  --surface: #ffffff;
+  --surface-2: #f1f5f9;
+  --surface-3: #e2e8f0;
+  --surface-glass: rgba(255, 255, 255, 0.88);
   --border: rgba(15, 23, 42, 0.09);
-  --border-strong: rgba(15, 23, 42, 0.16);
+  --border-strong: rgba(15, 23, 42, 0.18);
   --text: #0f172a;
-  --text-2: #526074;
-  --text-3: #7b889c;
-  --accent: #2563eb;
-  --accent-soft: rgba(37, 99, 235, 0.11);
+  --text-2: #475569;
+  --text-3: #64748b;
+  --accent: #0284c7;
+  --accent-soft: rgba(2, 132, 199, 0.11);
   --accent-ink: #ffffff;
   --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.12);
-  --warn: #b45309;
-  --warn-soft: rgba(180, 83, 9, 0.12);
+  --ok-soft: rgba(5, 150, 105, 0.11);
+  --warn: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.12);
   --danger: #dc2626;
-  --danger-soft: rgba(220, 38, 38, 0.11);
-  --nav-bg: rgba(255, 255, 255, 0.94);
-  --shadow: 0 10px 28px rgba(15, 23, 42, 0.12);
-  --backdrop: rgba(15, 23, 42, 0.42);
-}
-
-:root {
-  --radius-sm: 10px;
-  --radius-md: 16px;
-  --radius-lg: 22px;
-  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --danger-soft: rgba(220, 38, 38, 0.10);
+  --shadow: 0 8px 26px rgba(15, 23, 42, 0.07);
+  --shadow-dock: 0 10px 28px rgba(15, 23, 42, 0.14);
 }

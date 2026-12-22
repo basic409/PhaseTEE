@@ -1,0 +1,399 @@
+// Apps picker view: first-class app selection with real app icons, search, filters, and dirty-save bar.
+import { t } from "../i18n.js";
+import { h, toast, openSheet } from "../ui.js";
+import { keyAdmin, iconDataUrl } from "../data/keyadmin.js";
+import { emptyProfile, entryToken, splitEntry, APP_ENTRY_RE, PROFILE_RE } from "../domain/schema.js";
+import { validateConfig } from "../domain/validate.js";
+
+const iconCache = new Map();
+let iconFallbackConcurrency = 0;
+const iconFallbackQueue = [];
+
+function enqueueIconFallback(pkg, userId, onUrl) {
+  iconFallbackQueue.push({ pkg, userId, onUrl });
+  drainIconFallback();
+}
+
+function drainIconFallback() {
+  while (iconFallbackConcurrency < 4 && iconFallbackQueue.length > 0) {
+    const job = iconFallbackQueue.shift();
+    iconFallbackConcurrency++;
+    iconDataUrl(job.pkg, job.userId)
+      .then((url) => { if (url) onIconReady(job.pkg, url); })
+      .catch(() => {})
+      .finally(() => {
+        iconFallbackConcurrency--;
+        drainIconFallback();
+      });
+  }
+}
+
+function onIconReady(pkg, url) {
+  iconCache.set(pkg, url);
+  const imgs = document.querySelectorAll(`img[data-icon-pkg="${CSS.escape(pkg)}"]`);
+  for (const img of imgs) {
+    img.src = url;
+    img.classList.add("loaded");
+  }
+}
+
+export function createAppsView(mount, ctx) {
+  let config = null;
+  let activeProfile = "default";
+  let apps = [];
+  let filter = "all";
+  let query = "";
+  let selected = new Set();
+  let dirty = false;
+
+  async function load() {
+    const cfgRes = await ctx.loadConfig();
+    if (cfgRes && cfgRes.ok) {
+      config = cfgRes.config;
+    } else {
+      config = { version: 1, profiles: { default: emptyProfile() } };
+      config.profiles.default.apps = ["com.google.android.gms"];
+      await ctx.saveConfig(config);
+    }
+    if (!config.profiles[activeProfile]) {
+      activeProfile = config.profiles.default ? "default" : Object.keys(config.profiles)[0] || "default";
+    }
+    syncSelectedFromProfile();
+    const res = await keyAdmin("packages").catch(() => ({ apps: [] }));
+    apps = Array.isArray(res?.apps) ? res.apps : [];
+    dirty = false;
+    render();
+  }
+
+  function syncSelectedFromProfile() {
+    const p = config?.profiles?.[activeProfile];
+    selected = new Set(Array.isArray(p?.apps) ? p.apps : []);
+    dirty = false;
+  }
+
+  function render() {
+    mount.innerHTML = "";
+    const profileNames = Object.keys(config?.profiles || {});
+    const profile = config?.profiles?.[activeProfile] || {};
+
+    // Sticky toolbar
+    const strip = h("div", { class: "profile-strip" });
+    for (const name of profileNames) {
+      strip.appendChild(h("button", {
+        class: "pill-btn" + (name === activeProfile ? " active" : ""),
+        type: "button",
+        text: name,
+        onClick: () => {
+          if (dirty && !confirm(t("apps.discard") + "?")) return;
+          activeProfile = name;
+          syncSelectedFromProfile();
+          render();
+        },
+      }));
+    }
+    strip.appendChild(h("button", {
+      class: "pill-btn",
+      type: "button",
+      text: "+ " + t("apps.new_profile"),
+      onClick: promptNewProfile,
+    }));
+    strip.appendChild(h("button", {
+      class: "pill-btn",
+      type: "button",
+      text: "⚙ " + (profile.mode === "generation" ? t("apps.mode_generation") : t("apps.mode_patch")),
+      onClick: () => promptProfileSettings(profile),
+    }));
+
+    const searchInput = h("input", {
+      class: "input",
+      type: "search",
+      placeholder: t("apps.search"),
+      value: query,
+      onInput: () => { query = searchInput.value; renderList(); },
+    });
+
+    const filterChips = h("div", { class: "chips-scroll" });
+    const defs = [
+      ["all", t("apps.filter_all")],
+      ["selected", t("apps.filter_selected", { n: selected.size })],
+      ["user", t("apps.filter_user")],
+      ["system", t("apps.filter_system")],
+    ];
+    for (const [id, label] of defs) {
+      filterChips.appendChild(h("button", {
+        class: "chip" + (filter === id ? " active" : ""),
+        type: "button",
+        text: label,
+        onClick: () => { filter = id; render(); },
+      }));
+    }
+
+    const autoToggle = h("button", {
+      class: "switch" + (profile.autoIncludeNewApps ? " on" : ""),
+      type: "button",
+      role: "switch",
+      "aria-checked": profile.autoIncludeNewApps ? "true" : "false",
+      title: t("apps.auto_include"),
+      onClick: () => {
+        profile.autoIncludeNewApps = !profile.autoIncludeNewApps;
+        dirty = true;
+        autoToggle.classList.toggle("on", !!profile.autoIncludeNewApps);
+        autoToggle.setAttribute("aria-checked", profile.autoIncludeNewApps ? "true" : "false");
+        updateSaveBar();
+      },
+    });
+
+    const toolbar = h(
+      "div",
+      { class: "picker-toolbar" },
+      strip,
+      h("div", { class: "search-row" },
+        searchInput,
+        h("button", {
+          class: "btn btn-sm",
+          type: "button",
+          text: "+",
+          title: t("apps.manual_add"),
+          onClick: promptManualAdd,
+        }),
+      ),
+      h("div", { class: "chips-row" },
+        filterChips,
+        h("div", { style: "display:flex;align-items:center;gap:6px;flex-shrink:0" },
+          h("span", { class: "muted", style: "font-size:11px", text: t("apps.auto_include") }),
+          autoToggle,
+        ),
+      ),
+    );
+
+    const listHost = h("div", { class: "app-list" });
+    const saveBar = h("div", { class: "save-bar", hidden: true });
+
+    const updateSaveBar = () => {
+      saveBar.hidden = !dirty;
+      saveBar.innerHTML = "";
+      saveBar.append(
+        h("span", { class: "mono", style: "font-size:12px", text: t("apps.dirty_n", { n: selected.size }) }),
+        h("div", { style: "display:flex;gap:8px" },
+          h("button", {
+            class: "btn btn-sm btn-ghost",
+            type: "button",
+            text: t("apps.discard"),
+            onClick: () => { syncSelectedFromProfile(); render(); },
+          }),
+          h("button", {
+            class: "btn btn-sm btn-primary",
+            type: "button",
+            text: t("apps.save_apply"),
+            onClick: saveAndApply,
+          }),
+        ),
+      );
+    };
+
+    const renderList = () => {
+      listHost.innerHTML = "";
+      const q = query.trim().toLowerCase();
+      const rows = apps.filter((a) => {
+        const pkgs = Array.isArray(a.packages) ? a.packages : [];
+        const tokens = pkgs.map((p) => entryToken(p, a.userId || 0));
+        if (filter === "selected" && !tokens.some((tk) => selected.has(tk))) return false;
+        if (filter === "user" && a.system) return false;
+        if (filter === "system" && !a.system) return false;
+        if (!q) return true;
+        const hay = [a.label, ...pkgs, String(a.uid || "")].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+
+      if (rows.length === 0) {
+        listHost.appendChild(h("div", { class: "card empty-state", text: t("apps.empty") }));
+        return;
+      }
+
+      for (const app of rows) {
+        const pkgs = Array.isArray(app.packages) && app.packages.length ? app.packages : [""];
+        const pkg = pkgs[0];
+        const token = entryToken(pkg, app.userId || 0);
+        const label = app.label || pkg;
+        const isSel = selected.has(token);
+
+        const img = h("img", { alt: "", loading: "lazy" });
+        img.dataset.iconPkg = pkg;
+        const cached = iconCache.get(pkg);
+        if (cached) {
+          img.src = cached;
+          img.classList.add("loaded");
+        } else {
+          img.src = `/__pr_icon/${encodeURIComponent(pkg)}`;
+          img.addEventListener("load", () => img.classList.add("loaded"), { once: true });
+          img.addEventListener("error", () => {
+            img.remove();
+            if (iconCache.has(pkg)) {
+              onIconReady(pkg, iconCache.get(pkg));
+            } else {
+              enqueueIconFallback(pkg, app.userId || 0, () => {});
+            }
+          }, { once: true });
+        }
+
+        const iconBox = h("div", { class: "app-icon" }, img);
+        if (!cached) {
+          const initial = (label || pkg || "?").trim().charAt(0).toUpperCase() || "?";
+          iconBox.appendChild(h("span", { class: "app-initial", text: initial, style: "position:absolute" }));
+        }
+
+        const check = h("span", { class: "app-check", text: "✓" });
+        const row = h(
+          "div",
+          { class: "app-row" + (isSel ? " selected" : "") },
+          iconBox,
+          h("div", { class: "app-info" },
+            h("div", { class: "app-name-row" },
+              h("span", { class: "app-label", text: label }),
+              app.system ? h("span", { class: "badge", text: "SYS" }) : null,
+            ),
+            h("span", { class: "app-pkg", text: `${pkg} · uid ${app.uid ?? "-"}` }),
+          ),
+          check,
+        );
+        row.addEventListener("click", () => {
+          if (selected.has(token)) selected.delete(token);
+          else selected.add(token);
+          const nowSel = selected.has(token);
+          row.classList.toggle("selected", nowSel);
+          dirty = true;
+          updateSaveBar();
+          // Update only selected chip count without rebuilding the whole list
+          const selChip = filterChips.children[1];
+          if (selChip) selChip.textContent = t("apps.filter_selected", { n: selected.size });
+        });
+        listHost.appendChild(row);
+      }
+    };
+
+    const promptNewProfile = () => {
+      const input = h("input", { class: "input mono", placeholder: t("apps.profile_name") });
+      const sheet = openSheet({
+        title: t("apps.new_profile"),
+        body: h("div", { class: "field" }, h("label", { class: "field-label", text: t("apps.profile_name") }), input),
+        footer: [
+          h("button", { class: "btn", type: "button", text: t("common.cancel"), onClick: () => sheet.close() }),
+          h("button", {
+            class: "btn btn-primary",
+            type: "button",
+            text: t("common.save"),
+            onClick: async () => {
+              const name = input.value.trim();
+              if (!PROFILE_RE.test(name)) { toast("Invalid name"); return; }
+              if (config.profiles[name]) { toast("Profile exists"); return; }
+              const p = emptyProfile();
+              p.keybox = profile.keybox || "keybox.xml";
+              p.apps = [];
+              config.profiles[name] = p;
+              activeProfile = name;
+              selected = new Set();
+              await ctx.saveConfig(config);
+              sheet.close();
+              render();
+            },
+          }),
+        ],
+      });
+    };
+
+    const promptProfileSettings = (p) => {
+      const modeSel = h("select", { class: "input" },
+        h("option", { value: "patch", text: t("apps.mode_patch") }),
+        h("option", { value: "generation", text: t("apps.mode_generation") }),
+      );
+      modeSel.value = p.mode === "generation" ? "generation" : "patch";
+      const kbInput = h("input", { class: "input mono", value: p.keybox || "keybox.xml" });
+      const sheet = openSheet({
+        title: t("apps.profile_settings"),
+        body: h("div", {},
+          h("div", { class: "field" }, h("label", { class: "field-label", text: t("apps.mode") }), modeSel),
+          h("div", { class: "field" }, h("label", { class: "field-label", text: t("apps.keybox_label") }), kbInput),
+        ),
+        footer: [
+          h("button", { class: "btn", type: "button", text: t("common.cancel"), onClick: () => sheet.close() }),
+          h("button", {
+            class: "btn btn-primary",
+            type: "button",
+            text: t("common.save"),
+            onClick: async () => {
+              p.mode = modeSel.value;
+              p.keybox = kbInput.value.trim() || "keybox.xml";
+              await ctx.saveConfig(config);
+              sheet.close();
+              render();
+            },
+          }),
+        ],
+      });
+    };
+
+    const promptManualAdd = () => {
+      const input = h("input", { class: "input mono", placeholder: t("apps.manual_placeholder") });
+      const sheet = openSheet({
+        title: t("apps.manual_add"),
+        body: h("div", { class: "field" }, input),
+        footer: [
+          h("button", { class: "btn", type: "button", text: t("common.cancel"), onClick: () => sheet.close() }),
+          h("button", {
+            class: "btn btn-primary",
+            type: "button",
+            text: t("common.add") || "Add",
+            onClick: () => {
+              const v = input.value.trim();
+              if (!APP_ENTRY_RE.test(v)) { toast("Invalid entry"); return; }
+              selected.add(v);
+              dirty = true;
+              sheet.close();
+              render();
+            },
+          }),
+        ],
+      });
+    };
+
+    const saveAndApply = async () => {
+      const p = config.profiles[activeProfile];
+      p.apps = [...selected];
+      if (!p.patchLevel) {
+        p.patchLevel = { system: "system_property", vendor: "system_property", boot: "system_property" };
+      }
+      const check = validateConfig(config);
+      if (!check.ok) {
+        toast(check.errors[0]?.msg || "Invalid config");
+        return;
+      }
+      const saved = await ctx.saveConfig(config);
+      if (!saved || !saved.ok) {
+        toast(saved?.error || "Save failed");
+        return;
+      }
+      dirty = false;
+      updateSaveBar();
+      await keyAdmin("rescan").catch(() => {});
+      toast(t("apps.saved"));
+      render();
+    };
+
+    mount.append(
+      h("div", { class: "section-head" },
+        h("div", {},
+          h("h1", { class: "section-title", text: t("apps.title") }),
+          h("p", { class: "section-sub", text: t("apps.sub") }),
+        ),
+        h("span", { class: "badge badge-accent mono", text: t("apps.selected_n", { n: selected.size }) }),
+      ),
+      toolbar,
+      listHost,
+      saveBar,
+    );
+    renderList();
+    updateSaveBar();
+  }
+
+  return { load, render };
+}

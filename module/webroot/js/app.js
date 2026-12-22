@@ -1,89 +1,102 @@
-// Application composition root & in-memory router (no hash history).
-import { initLang, getLang, setLang, t, applyI18n, onLangChange } from "./i18n.js";
-import { createOverviewView } from "./views/overview-view.js";
-import { createProfilesView } from "./views/profiles-view.js";
-import { createKeyboxesView } from "./views/keyboxes-view.js";
-import { createKeysView } from "./views/keys-view.js";
-import { createLogsView } from "./views/logs-view.js";
+// PhaseTEE v1.0.1 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
+import { t, setLang, getLang, applyI18n } from "./i18n.js";
+import { h } from "./ui.js";
+import { getStatus } from "./data/status.js";
+import * as configIO from "./data/config-io.js";
+import { createHomeView } from "./views/home-view.js";
+import { createAppsView } from "./views/apps-view.js";
+import { createSettingsView } from "./views/settings-view.js";
+import { openKeysSheet } from "./views/keys-sheet.js";
+import { openLogsSheet } from "./views/logs-sheet.js";
 
-const healthPill = document.getElementById("health-pill");
-const versionSub = document.getElementById("module-version");
-const btnLang = document.getElementById("btn-lang");
-const btnLangLabel = document.getElementById("btn-lang-label");
-const btnTheme = document.getElementById("btn-theme");
-
-function setHealth(status) {
-  const ok = !!(status && status.reachable);
-  healthPill.classList.toggle("ok", ok);
-  healthPill.classList.toggle("off", !ok);
-  const label = healthPill.querySelector(".health-label");
-  if (label) label.textContent = ok ? t("common.running") : t("common.unreachable");
-  if (status && status.version) {
-    versionSub.textContent = status.version;
+const THEME_KEY = "teesim_theme";
+try {
+  const savedTheme = localStorage.getItem(THEME_KEY);
+  if (savedTheme === "light" || savedTheme === "dark") {
+    document.documentElement.dataset.theme = savedTheme;
   }
-}
+} catch (_) {}
 
-function initTheme() {
-  let saved = "dark";
-  try { saved = localStorage.getItem("teesim_theme") || "dark"; } catch (_) { /* ignore */ }
-  document.documentElement.setAttribute("data-theme", saved === "light" ? "light" : "dark");
-}
+const screens = {
+  home: document.getElementById("screen-home"),
+  apps: document.getElementById("screen-apps"),
+  settings: document.getElementById("screen-settings"),
+};
+const navButtons = [...document.querySelectorAll(".dock-item")];
+const healthPill = document.getElementById("health-pill");
+const langBtn = document.getElementById("btn-lang");
+const langLabel = document.getElementById("btn-lang-label");
+const themeBtn = document.getElementById("btn-theme");
 
-initTheme();
-initLang();
-applyI18n(document);
-btnLangLabel.textContent = getLang() === "zh-CN" ? "中" : "EN";
+let activeTab = "home";
+let closeLogsSheet = null;
 
-btnTheme.addEventListener("click", () => {
-  const cur = document.documentElement.getAttribute("data-theme") === "light" ? "dark" : "light";
-  document.documentElement.setAttribute("data-theme", cur);
-  try { localStorage.setItem("teesim_theme", cur); } catch (_) { /* ignore */ }
-});
-
-btnLang.addEventListener("click", () => {
-  const next = getLang() === "zh-CN" ? "en" : "zh-CN";
-  setLang(next);
-  btnLangLabel.textContent = next === "zh-CN" ? "中" : "EN";
-});
-
-const ctx = { onHealth: setHealth };
-
-const views = {
-  overview: createOverviewView(document.getElementById("screen-overview"), ctx),
-  profiles: createProfilesView(document.getElementById("screen-profiles"), ctx),
-  keyboxes: createKeyboxesView(document.getElementById("screen-keyboxes"), ctx),
-  keys: createKeysView(document.getElementById("screen-keys"), ctx),
-  logs: createLogsView(document.getElementById("screen-logs"), ctx),
+const ctx = {
+  async refreshStatus() {
+    const st = await getStatus();
+    healthPill.className = "health-pill " + (st.hookActive ? "ok" : "bad");
+    healthPill.querySelector(".health-label").textContent = st.hookActive ? t("common.running") : t("common.unreachable");
+    return st;
+  },
+  async loadConfig() {
+    return configIO.load();
+  },
+  async saveConfig(config) {
+    return configIO.save(config);
+  },
+  openKeysSheet() {
+    openKeysSheet();
+  },
+  openLogsSheet() {
+    if (closeLogsSheet) closeLogsSheet();
+    closeLogsSheet = openLogsSheet();
+  },
+  openKeyboxImport() {
+    switchTab("settings");
+  },
+  openKeyboxInspect(name) {
+    switchTab("settings");
+    // Trigger inspect after settings renders
+    setTimeout(() => {
+      const card = screens.settings.querySelector(".card");
+      if (card) card.scrollIntoView({ behavior: "smooth" });
+    }, 120);
+  },
 };
 
-let current = "overview";
+const views = {
+  home: createHomeView(screens.home, ctx),
+  apps: createAppsView(screens.apps, ctx),
+  settings: createSettingsView(screens.settings, ctx),
+};
 
-function show(name) {
-  if (!views[name]) name = "overview";
-  if (current === "logs" && name !== "logs") {
-    views.logs.stop?.();
-  }
-  current = name;
-  for (const [id, view] of Object.entries(views)) {
-    const sec = document.getElementById("screen-" + id);
-    sec.hidden = id !== name;
-    const btn = document.querySelector(`.navitem[data-nav="${id}"]`);
-    if (btn) {
-      btn.classList.toggle("active", id === name);
-      if (id === name) btn.setAttribute("aria-current", "page");
-      else btn.removeAttribute("aria-current");
-    }
-  }
-  views[name].load();
+function switchTab(tab) {
+  activeTab = tab;
+  for (const [k, el] of Object.entries(screens)) el.hidden = k !== tab;
+  for (const btn of navButtons) btn.classList.toggle("active", btn.dataset.nav === tab);
+  const v = views[tab];
+  if (v) v.load().catch(() => v.render());
 }
 
-for (const btn of document.querySelectorAll(".navitem")) {
-  btn.addEventListener("click", () => show(btn.dataset.nav));
-}
+navButtons.forEach((btn) => btn.addEventListener("click", () => switchTab(btn.dataset.nav)));
 
-onLangChange(() => {
-  applyI18n(document);
-  if (views[current]?.render) views[current].render();
+langBtn.addEventListener("click", () => {
+  setLang(getLang() === "zh-CN" ? "en" : "zh-CN");
+  updateLangUi();
+  views[activeTab]?.render();
 });
 
-show("overview");
+themeBtn.addEventListener("click", () => {
+  const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem(THEME_KEY, next); } catch (_) {}
+});
+
+function updateLangUi() {
+  langLabel.textContent = getLang() === "zh-CN" ? "EN" : "中";
+  applyI18n(document);
+}
+
+updateLangUi();
+ctx.refreshStatus().catch(() => {});
+switchTab("home");

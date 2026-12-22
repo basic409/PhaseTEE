@@ -88,6 +88,34 @@ object App {
     private fun runDeleteHelper(uid: Int, keyId: Long): Int =
         runAsOwner("delete-helper", uid) { Keystore2Service.deleteKeyById(keyId) }
 
+    // Batch delete-helper child body: deletes all ids for one uid in a single process, avoiding
+    // spawning one JVM per key when clearing dozens of keys.
+    private fun runDeleteBatchHelper(uid: Int, rawIds: String): Int {
+        val raw =
+            if (rawIds.startsWith("@")) {
+                try {
+                    java.io.File(rawIds.substring(1)).readText().trim()
+                } catch (e: Throwable) {
+                    SystemLogger.warning(
+                        "App.runDeleteBatchHelper: reading id list failed: ${e.javaClass.simpleName}: ${e.message}"
+                    )
+                    return 1
+                }
+            } else {
+                rawIds.trim()
+            }
+        val ids =
+            raw.split(',', '\n', '\r')
+                .mapNotNull { it.trim().toLongOrNull() }
+                .distinct()
+        if (ids.isEmpty()) return 1
+        return runAsOwner("delete-batch", uid) {
+            val ok = Keystore2Service.deleteKeysByIds(ids)
+            println("DEL_OK=${ok.joinToString(",")}")
+            ok.isNotEmpty()
+        }
+    }
+
     // The resign-helper child body (see main): swap the key's stored certificates as its owner. The
     // leaf and the rest of the chain are read (as root) from the two files the parent wrote, BEFORE
     // dropping to the owner uid; an unreadable file is reported as a refusal so the parent takes
@@ -136,6 +164,11 @@ object App {
         if (args.size == 3 && args[0] == "del") {
             kotlin.system.exitProcess(
                 runDeleteHelper(args[1].toIntOrNull() ?: -1, args[2].toLongOrNull() ?: 0L)
+            )
+        }
+        if (args.size == 3 && args[0] == "del-batch") {
+            kotlin.system.exitProcess(
+                runDeleteBatchHelper(args[1].toIntOrNull() ?: -1, args[2])
             )
         }
         // Resign-helper mode (a child spawned to re-root one pre-existing key's certificates as its

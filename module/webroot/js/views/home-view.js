@@ -1,0 +1,179 @@
+// Home view: live status hero, active Keybox summary, metrics, and quick actions.
+import { t } from "../i18n.js";
+import { h, toast } from "../ui.js";
+import * as keyboxIO from "../data/keybox-io.js";
+import * as overridesIO from "../data/overrides-io.js";
+import { keyAdmin } from "../data/keyadmin.js";
+import { DIR, writeFileAtomic } from "../bridge/shell.js";
+
+const ICON_SHIELD = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 4v5c0 4.5-2.8 8.2-7 9-4.2-.8-7-4.5-7-9V7l7-4z"/><path d="M9 12l2 2 4-4"/></svg>`;
+const ICON_REFRESH = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>`;
+const ICON_KEY = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="15.5" r="4.5"/><path d="M10.7 12.3L20 3"/><path d="M16 7l3 3"/></svg>`;
+const ICON_LOGS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>`;
+const ICON_REPORT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>`;
+
+export function createHomeView(mount, ctx) {
+  let status = { daemonRunning: false, hookActive: false, hook: "unknown", version: "" };
+  let config = null;
+  let keyboxes = [];
+  let keyCount = 0;
+
+  async function load() {
+    const [st, cfgRes, kbs, db] = await Promise.all([
+      ctx.refreshStatus().catch(() => null),
+      ctx.loadConfig().catch(() => null),
+      keyboxIO.listKeyboxes().catch(() => []),
+      keyAdmin("keysDb").catch(() => ({ keys: [] })),
+    ]);
+    status = st || status;
+    config = cfgRes && cfgRes.ok ? cfgRes.config : config;
+    keyboxes = Array.isArray(kbs) ? kbs : [];
+    keyCount = Array.isArray(db?.keys) ? db.keys.length : 0;
+    render();
+  }
+
+  function activeKeyboxName() {
+    const p = config?.profiles?.default || Object.values(config?.profiles || {})[0];
+    return p?.keybox || (keyboxes[0] || "—");
+  }
+
+  function render() {
+    mount.innerHTML = "";
+    const profiles = config?.profiles || {};
+    const defaultP = profiles.default || Object.values(profiles)[0] || {};
+    const appCount = Object.values(profiles).reduce(
+      (sum, p) => sum + (Array.isArray(p?.apps) ? p.apps.length : 0),
+      0,
+    );
+    const kbName = activeKeyboxName();
+
+    const hero = h(
+      "section",
+      { class: "card hero" },
+      h(
+        "div",
+        { class: "hero-row" },
+        h(
+          "div",
+          {},
+          h("h1", { class: "hero-title", text: t("home.title") }),
+          h("p", { class: "hero-sub", text: t("home.sub") }),
+        ),
+        h("span", {
+          class: "badge " + (status.hookActive ? "badge-ok" : "badge-danger"),
+          text: status.hookActive ? `Hook · ${status.hook}` : t("common.unreachable"),
+        }),
+      ),
+      h(
+        "div",
+        { class: "metrics-grid" },
+        h("div", { class: "metric-box" },
+          h("span", { class: "metric-val", text: String(appCount) }),
+          h("span", { class: "metric-lbl", text: t("home.metric_apps") }),
+        ),
+        h("div", { class: "metric-box" },
+          h("span", { class: "metric-val", text: String(keyCount) }),
+          h("span", { class: "metric-lbl", text: t("home.metric_keys") }),
+        ),
+        h("div", { class: "metric-box" },
+          h("span", { class: "metric-val", text: String(Object.keys(profiles).length) }),
+          h("span", { class: "metric-lbl", text: t("home.metric_profiles") }),
+        ),
+      ),
+    );
+
+    const kbCard = h(
+      "section",
+      { class: "card" },
+      h(
+        "div",
+        { class: "hero-row" },
+        h(
+          "div",
+          {},
+          h("div", { class: "section-title", text: t("home.keybox_title") }),
+          h("div", { class: "section-sub", text: t("home.keybox_sub") }),
+        ),
+        h("span", { class: "badge badge-accent mono", text: kbName }),
+      ),
+      h(
+        "div",
+        { class: "kv-grid" },
+        kv("Mode", defaultP.mode || "patch"),
+        kv("PatchLevel", `${defaultP.patchLevel?.vendor || "system_property"}`),
+      ),
+      h(
+        "div",
+        { class: "chips", style: "margin-top:12px" },
+        h("button", {
+          class: "btn btn-sm btn-primary",
+          type: "button",
+          text: t("home.verify_keybox"),
+          onClick: () => ctx.openKeyboxInspect(kbName),
+        }),
+        h("button", {
+          class: "btn btn-sm",
+          type: "button",
+          text: t("home.change_keybox"),
+          onClick: () => ctx.openKeyboxImport(),
+        }),
+      ),
+    );
+
+    const quick = h(
+      "section",
+      { class: "card" },
+      h("div", { class: "section-title", text: t("home.quick_title") }),
+      h(
+        "div",
+        { class: "actions-grid", style: "margin-top:12px" },
+        actionTile(ICON_REFRESH, t("home.act_rescan"), t("home.act_rescan_desc"), async () => {
+          try {
+            const r = await keyAdmin("rescan");
+            toast(`${t("home.rescanned")} (${r?.uids ?? 0} UIDs)`);
+            await load();
+          } catch (e) {
+            toast(String(e.message || e));
+          }
+        }),
+        actionTile(ICON_KEY, t("home.act_keys"), t("home.act_keys_desc"), () => ctx.openKeysSheet()),
+        actionTile(ICON_LOGS, t("home.act_logs"), t("home.act_logs_desc"), () => ctx.openLogsSheet()),
+        actionTile(ICON_REPORT, t("home.act_report"), t("home.act_report_desc"), async () => {
+          try {
+            const dir = "/storage/emulated/0/Download";
+            const name = `phasetee-report-${Date.now()}.txt`;
+            await keyAdmin("report", { dir, name });
+            toast(t("home.report_saved"));
+          } catch (e) {
+            toast(String(e.message || e));
+          }
+        }),
+      ),
+    );
+
+    mount.append(hero, kbCard, quick);
+  }
+
+  function kv(k, v) {
+    return h("div", { class: "kv-box" },
+      h("div", { class: "kv-k", text: k }),
+      h("div", { class: "kv-v", text: String(v) }),
+    );
+  }
+
+  function actionTile(iconSvg, name, desc, onClick) {
+    const ico = h("span", { class: "action-ico" });
+    ico.innerHTML = iconSvg;
+    return h(
+      "button",
+      { class: "action-tile", type: "button", onClick },
+      ico,
+      h("span", { class: "action-text" },
+        h("span", { class: "action-name", text: name }),
+        h("span", { class: "action-desc", text: desc }),
+      ),
+    );
+  }
+
+  return { load, render };
+}

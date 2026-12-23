@@ -146,8 +146,9 @@ object ConfigStore {
                         "the device's system properties"
                 )
 
-            // A profile that auto-includes every user app may legitimately name no apps of its own;
-            // otherwise it must target at least one, or it routes nothing.
+            // A profile with no apps is allowed and simply targets no caller uid. The WebUI
+            // creates empty profiles while editing multiple scopes; rejecting one here would
+            // make another profile in the same config.json impossible to save.
             val autoIncludeNewApps = p.optBoolean("autoIncludeNewApps", false)
             if (autoIncludeNewApps) autoIncludeProfiles++
             if (autoIncludeProfiles > 1)
@@ -155,11 +156,6 @@ object ConfigStore {
                     "profile '$id' also sets autoIncludeNewApps, but at most one profile may " +
                         "auto-include new apps (two would both claim every unowned user app)"
                 )
-            if (apps.isEmpty() && !autoIncludeNewApps)
-                throw ConfigException(
-                    "profile '$id' has no apps (and does not auto-include new apps)"
-                )
-
             // Each apps[] entry is a package name, a pkg@user name, or the advanced raw-uid token
             // uid:N. Validate the shape here so a typo can't silently slip through to routing, and
             // keep the per-entry uniqueness (a package/user pair OR a uid token may live in only

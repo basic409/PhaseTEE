@@ -163,21 +163,21 @@ export function createAppsView(mount, ctx) {
           onClick: promptManualAdd,
         }),
       ),
-      h("div", { class: "chips-row" },
-        filterChips,
-        h("div", { class: "chips-actions" },
-          h("button", {
-            class: "btn btn-sm select-all-btn",
-            type: "button",
-            text: t("apps.select_all_visible"),
-            onClick: selectVisible,
-          }),
-          h("div", { style: "display:flex;align-items:center;gap:6px;flex-shrink:0" },
-            h("span", { class: "muted", style: "font-size:11px", text: t("apps.auto_include") }),
-            autoToggle,
+        h("div", { class: "chips-row" },
+          filterChips,
+          h("div", { class: "chips-actions" },
+            h("button", {
+              class: "btn btn-sm select-all-btn",
+              type: "button",
+              text: t("apps.select_all_visible"),
+              onClick: selectVisible,
+            }),
+            h("div", { class: "auto-include-control" },
+              h("span", { class: "auto-include-label muted", text: t("apps.auto_include") }),
+              autoToggle,
+            ),
           ),
         ),
-      ),
     );
 
     const listHost = h("div", { class: "app-list" });
@@ -188,7 +188,7 @@ export function createAppsView(mount, ctx) {
       saveBar.innerHTML = "";
       saveBar.append(
         h("span", { class: "mono", style: "font-size:12px", text: t("apps.dirty_n", { n: selected.size }) }),
-        h("div", { style: "display:flex;gap:8px" },
+        h("div", { class: "save-bar-actions" },
           h("button", {
             class: "btn btn-sm btn-ghost",
             type: "button",
@@ -350,10 +350,26 @@ export function createAppsView(mount, ctx) {
               const np = emptyProfile();
               np.keybox = p?.keybox || "keybox.xml";
               np.apps = [];
+              const previousProfile = activeProfile;
+              const previousSelected = new Set(selected);
+              const previousDirty = dirty;
               config.profiles[name] = np;
               activeProfile = name;
               selected = new Set();
-              await ctx.saveConfig(config);
+              const saved = await ctx.saveConfig(config).catch((err) => ({
+                ok: false,
+                error: err && err.message ? err.message : String(err || "Save failed"),
+              }));
+              if (!saved || !saved.ok) {
+                delete config.profiles[name];
+                activeProfile = previousProfile;
+                selected = previousSelected;
+                dirty = previousDirty;
+                toast(t("apps.save_failed", { error: saved?.error || "Save failed" }));
+                render();
+                return;
+              }
+              dirty = false;
               sheet.close();
               render();
             },
@@ -382,9 +398,21 @@ export function createAppsView(mount, ctx) {
             type: "button",
             text: t("common.save"),
             onClick: async () => {
+              const previousMode = p.mode;
+              const previousKeybox = p.keybox;
               p.mode = modeSel.value;
               p.keybox = kbInput.value.trim() || "keybox.xml";
-              await ctx.saveConfig(config);
+              const saved = await ctx.saveConfig(config).catch((err) => ({
+                ok: false,
+                error: err && err.message ? err.message : String(err || "Save failed"),
+              }));
+              if (!saved || !saved.ok) {
+                p.mode = previousMode;
+                p.keybox = previousKeybox;
+                toast(t("apps.save_failed", { error: saved?.error || "Save failed" }));
+                render();
+                return;
+              }
               sheet.close();
               render();
             },

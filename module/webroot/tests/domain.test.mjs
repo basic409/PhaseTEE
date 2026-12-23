@@ -147,6 +147,122 @@ test("schema defaults and config validation", () => {
   assert.equal(entryToken("com.foo", 10), "com.foo@10");
   assert.deepEqual(splitEntry("com.foo@10"), { pkg: "com.foo", userId: 10 });
   assert.equal(APP_ENTRY_RE.test("uid:10123"), true);
+
+  // Empty profiles are valid inactive scopes and must not block saving another profile
+  const cfgEmptyProfile = emptyConfig();
+  const emptyP = emptyProfile();
+  emptyP.apps = [];
+  cfgEmptyProfile.profiles.empty = emptyP;
+  assert.equal(validateConfig(cfgEmptyProfile).ok, true);
+  assert.equal(validateProfile("empty", emptyP).length, 0);
+});
+
+test("empty profile does not block saving another profile", async () => {
+  const manyApps = Array.from({ length: 412 }, (_, i) => `com.example.app${i}`);
+  const sampleConfig = {
+    version: 1,
+    profiles: {
+      "1": {
+        keybox: "keybox.xml",
+        mode: "patch",
+        apps: [],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+      default: {
+        keybox: "keybox.xml",
+        mode: "patch",
+        apps: manyApps.slice(0, 1),
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const samplePackages = {
+    ok: true,
+    apps: manyApps.map((pkg, i) => ({ uid: 20000 + i, userId: 0, packages: [pkg], label: `App ${i}`, system: false })),
+  };
+  const { El, byId } = makeDomEnv(samplePackages, sampleConfig);
+  const toastEl = new El("div");
+  byId.set("toast", toastEl);
+  let rescanCalls = 0;
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    assert.equal(typeof cb, "string", "KSU callback must be a global function name string");
+    if (cmd.includes("/rescan")) {
+      rescanCalls++;
+      setTimeout(() => globalThis.window[cb](0, JSON.stringify({ ok: true }), ""), 1);
+      return;
+    }
+    let out = "{}";
+    if (cmd.includes("/packages")) out = JSON.stringify(samplePackages);
+    else if (cmd.includes("admin.token")) out = "tok";
+    else if (cmd.includes("config.json")) out = JSON.stringify(sampleConfig);
+    setTimeout(() => globalThis.window[cb](0, out, ""), 1);
+  };
+  const savedConfigs = [];
+  const ctx = {
+    refreshStatus: async () => ({ daemonRunning: true, hookActive: true, hook: "keymint" }),
+    loadConfig: async () => ({ ok: true, config: JSON.parse(JSON.stringify(sampleConfig)) }),
+    saveConfig: async (config) => {
+      savedConfigs.push(JSON.parse(JSON.stringify(config)));
+      return { ok: true };
+    },
+    openApps() {},
+    openKeysSheet() {},
+    openLogsSheet() {},
+    openKeyboxImport() {},
+    openKeyboxInspect() {},
+  };
+  const { createAppsView } = await import("../js/views/apps-view.js");
+  const mount = document.createElement("section");
+  await createAppsView(mount, ctx).load();
+  const defaultPill = findEl(mount, (el) => el.textContent === "default");
+  assert.ok(defaultPill, "default profile pill should render");
+  await clickEl(defaultPill);
+  const selectAllBtn = findEl(mount.children[1], (el) => String(el.className || "").includes("select-all-btn"));
+  await clickEl(selectAllBtn);
+  const saveBar = mount.children[3];
+  const saveBtn = findEl(saveBar, (el) => el.textContent === "保存并应用");
+  assert.ok(saveBtn, "save button should render");
+  await clickEl(saveBtn);
+  assert.equal(savedConfigs.length, 1, "config should be written despite empty profile");
+  assert.equal(savedConfigs[0].profiles.default.apps.length, 412);
+  assert.deepEqual(savedConfigs[0].profiles["1"].apps, []);
+  assert.equal(rescanCalls, 1, "successful save should rescan daemon");
+  assert.equal(toastEl.textContent, "配置已保存并生效");
+});
+
+test("apps view new profile save failure rolls back active profile", async () => {
+  const sampleConfig = {
+    version: 1,
+    profiles: {
+      default: {
+        keybox: "keybox.xml",
+        mode: "patch",
+        apps: ["com.example.selected"],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const { El, byId } = makeDomEnv({ ok: true, apps: [] }, sampleConfig);
+  const toastEl = new El("div");
+  byId.set("toast", toastEl);
+  const ctx = {
+    loadConfig: async () => ({ ok: true, config: JSON.parse(JSON.stringify(sampleConfig)) }),
+    saveConfig: async () => ({ ok: false, error: "disk full" }),
+  };
+  const { createAppsView } = await import("../js/views/apps-view.js");
+  const mount = document.createElement("section");
+  await createAppsView(mount, ctx).load();
+  const newBtn = findEl(mount, (el) => String(el.textContent || "").includes("新建方案"));
+  assert.ok(newBtn, "new profile button should render");
+  await clickEl(newBtn);
+  const modalRoot = document.getElementById("modal-root");
+  const input = findEl(modalRoot, (el) => el.tag === "input");
+  const saveBtn = findEl(modalRoot, (el) => el.textContent === "保存");
+  assert.ok(input && saveBtn, "new profile sheet should render");
+  input.value = "work";
+  await clickEl(saveBtn);
+  assert.equal(sampleConfig.profiles.work, undefined, "failed new profile should be rolled back");
+  assert.equal(toastEl.textContent, "保存失败：disk full");
 });
 
 test("keybox safeName sanitization", () => {

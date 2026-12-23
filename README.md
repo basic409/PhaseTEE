@@ -1,6 +1,6 @@
 # PhaseTEE
 
-基于进程内 Rust TA（`kmr-ta`）与 `keystore2` Binder 事务拦截的 KeyMint 硬件证明链代理模块，支持 X.509 证明叶证书重签、Keybox 策略隔离与离线 WebUI 管理；下游维护自 [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)（`dev` `83f75fc`），当前版本 `1.0.4`。
+基于进程内 Rust TA（`kmr-ta`）与 `keystore2` Binder 事务拦截的 KeyMint 硬件证明链代理模块，支持 X.509 证明叶证书重签、Keybox 策略隔离与离线 WebUI 管理；下游维护自 [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)（`dev` `83f75fc`）。
 
 ## 稳定性修复与改进（相对上游 `83f75fc`）
 

@@ -45,7 +45,7 @@ export const FIELDS = [
   { key: "imei2", path: ["imei2"], label: "IMEI2", group: "identity", type: "text", required: false, default: "" },
   { key: "osVersion", path: ["osVersion"], label: "OS version", group: "identity", type: "patch", re: OSVER_RE, required: false, default: "" },
   { key: "verifiedBootHash", path: ["verifiedBootHash"], label: "Verified boot hash", group: "identity", type: "text", re: HASH_RE, required: false, default: "" },
-  { key: "apps", path: ["apps"], label: "Apps", labelHidden: true, group: "apps", type: "scope", re: APP_ENTRY_RE, required: true, default: [] },
+  { key: "apps", path: ["apps"], label: "Apps", labelHidden: true, group: "apps", type: "scope", re: APP_ENTRY_RE, required: false, default: [] },
   { key: "autoIncludeNewApps", path: ["autoIncludeNewApps"], label: "Auto-include new apps", group: "apps", type: "toggle", required: false, default: false, exclusive: "auto-include new apps" },
 ];
 

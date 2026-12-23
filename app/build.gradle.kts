@@ -36,8 +36,8 @@ abstract class GitExecutor @Inject constructor(private val execOperations: ExecO
 val gitExecutor = objects.newInstance(GitExecutor::class.java)
 val gitCommitCount = gitExecutor.execute("git rev-list HEAD --count", rootDir).toInt()
 val gitCommitHash = gitExecutor.execute("git rev-parse --verify --short HEAD", rootDir)
-val verName = "1.0.4"
-val verCode = 104
+val verName = "1.0.5"
+val verCode = 105
 
 android {
     namespace = "org.matrix.teesim"
@@ -285,7 +285,7 @@ androidComponents {
                 val sourceModuleDir = rootProject.projectDir.resolve("module")
                 from(sourceModuleDir) { exclude("module.prop", "changelog.md") }
 
-                // module.prop already carries PhaseTEE 1.0.0 / versionCode 100.
+                // module.prop carries the release version stamped in the module package.
                 from(sourceModuleDir) { include("module.prop") }
 
                 into(tempModuleDir)

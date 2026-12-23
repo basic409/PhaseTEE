@@ -15,10 +15,8 @@ export function validateProfile(name, profile) {
     const value = getPath(profile, f.path);
     if (f.type === "applist" || f.type === "scope") {
       const apps = Array.isArray(value) ? value : [];
-      const autoIncludes = profile.autoIncludeNewApps === true;
-      if (f.required && apps.length < 1 && !autoIncludes) {
-        errors.push({ field: f.key, msg: "At least one app is required (or enable Auto-include new apps)." });
-      }
+      // An empty profile is a valid inactive profile. It claims no caller uid and
+      // must not block saving other profiles in the same config.json.
       for (const entry of apps) {
         if (typeof entry !== "string" || !APP_ENTRY_RE.test(entry)) {
           errors.push({ field: f.key, msg: `Invalid app entry: ${entry}` });

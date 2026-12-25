@@ -597,7 +597,8 @@ static std::optional<uintptr_t> remote_dlopen(int pid, struct user_regs_struct &
     }
 
     if (auto dlerr_addr = find_func_addr(local_map, remote_map, constants::kLibdlModule, "dlerror")) {
-        remote_call(pid, regs, reinterpret_cast<uintptr_t>(dlerr_addr), libc_return_addr, {});
+        std::vector<uintptr_t> no_args;
+        remote_call(pid, regs, reinterpret_cast<uintptr_t>(dlerr_addr), libc_return_addr, no_args);
     }
     LOGI("remote_dlopen: loaded handle=%p", reinterpret_cast<void *>(remote_handle));
     return remote_handle;
@@ -647,7 +648,8 @@ static std::optional<uintptr_t> remote_find_entry(int pid, struct user_regs_stru
     }
 
     if (auto dlerr_addr = find_func_addr(local_map, remote_map, constants::kLibdlModule, "dlerror")) {
-        remote_call(pid, regs, reinterpret_cast<uintptr_t>(dlerr_addr), libc_return_addr, {});
+        std::vector<uintptr_t> no_args;
+        remote_call(pid, regs, reinterpret_cast<uintptr_t>(dlerr_addr), libc_return_addr, no_args);
     }
     LOGI("remote_find_entry: %s=%p", entry_name, reinterpret_cast<void *>(entry_addr));
     // Found via a remote dlsym rather than find_func_addr, so register it for the "call %s" trace

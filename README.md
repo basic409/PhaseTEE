@@ -1,40 +1,97 @@
+<div align="center">
+
 # PhaseTEE
 
-基于进程内 Rust TA（`kmr-ta`）与 `keystore2` Binder 事务拦截的 KeyMint 硬件证明链代理模块，支持 X.509 证明叶证书重签、Keybox 策略隔离与离线 WebUI 管理；下游维护自 [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)（`dev` `83f75fc`）。
+**面向 PhaseRoot 的进程内 KeyMint / Keystore2 证明代理模块**
 
-## 稳定性修复与改进（相对上游 `83f75fc`）
+基于嵌入式 Rust `kmr-ta` 参考 TA 与 Binder 事务拦截，支持 X.509 证书链重签、多 Keybox 策略隔离与纯离线 WebUI 管理。  
+下游维护自 [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)（`dev` `83f75fc`）。
 
-1. **早期启动密钥状态同步（`EARLY_BOOT_ONLY`）**
-   - `keymint/keymint_router.cpp`：新增全局早期启动结束标记 `g_early_boot_ended` 与系统属性状态同步（`sys.boot_completed=1` / `init.svc.bootanim=stopped`）；`earlyBootEnded()` 落盘后对 `/rescan` 或晚注入新建的 TA 补发 `teesim_km_early_boot_ended`，并在早期启动结束后拒绝携带 `EARLY_BOOT_ONLY` 的 `generateKey` / `importKey`（返回 `EARLY_BOOT_ENDED`）。
-2. **Boot 哈希一致性修复**
-   - `ProfileDefaults.kt`：`verifiedBootHash` 默认优先采用当前设备实时采集哈希（`harvest.effectiveBootHash()`，对应 `ro.boot.vbmeta.digest`），仅当采集值无效/全零时才回退到 Keybox 内记录的哈希。
-3. **安全补丁级别默认同步**
-   - `module/config.default.json` 与 WebUI 默认配置将 `patchLevel` 的 `system` / `vendor` / `boot` 设为 `system_property`，与运行期系统属性保持一致。
-4. **RKP Keybox 状态解析与干净证书链优先**
-   - `KeyboxDetail.kt` / `KeyboxInspector.kt` 准确解析 RKP `provisioningInfo` 顶层 `key 8`（`vb_state`）、`key 7`（补丁级别）与 `key 4` 存在状态，避免误把 `key 5.1`（`APPROVED`）当成 `vb_state`；WebUI 在非 `green` 时给出状态提示。
-   - `rust/teesim-km/src/attest.rs` 在同时包含 RSA 与 EC 的双密钥混合 Keybox 中，优先选用非 `orange` 的干净证书链。
-5. **Patch 模式导入稳定性优化**
-   - `importKey()` 在 `patch` 模式下对未携带 `ATTESTATION_CHALLENGE` 且无调用方证明密钥的请求直接转发真实 HAL，减少不必要的软件模拟。
-6. **Keystore2 批量删密钥卡顿修复**
-   - 按 UID 单 `del-batch` 子进程批量顺序删除（多 UID 最多 4 并发），支持 POST JSON body 传 `ids`。
-7. **覆盖更新注入稳定性修复**
-   - `module/supervise.sh` 启动前统一清理 `$MODDIR/$ABI` 与 `classes.dex` 的 SELinux 上下文为 `u:object_r:adb_data_file:s0`，避免应用内覆盖升级继承 MCS 分类标签导致 `keystore2` 注入失败。
-8. **StrongBox 隔离与原生屏蔽（v1.1.0）**
-   - 每方案支持独立 `keyboxStrongBox`，并在 `ReAttest` 重签时按叶证书安全级别分发对应 TA；新增全局 `strongBox.forceBroken` 选项，在 `keystore2` 的 `IKeystoreService::getSecurityLevel` 与 `sqlite3_column_blob` 层对目标应用原生返回 `HARDWARE_TYPE_UNAVAILABLE`。
-9. **隐蔽性加固与去特征化（v1.1.0）**
-   - 新增可开关的安全世界耗时模型（`stealth.timingModel`）、每设备持久化 `unique_id_hbk`（`ta_secrets.json`）、中性化 TA/进程/套接字/探针别名/随机库名（`libpt_*`），注入握手启用 `SCM_CREDENTIALS` 校验与 `dlerror()` 清理，Patch 模式补齐 RSA 签名算法 `NULL` 参数（RFC 4055 / 5758）。
-10. **Keybox 解析与隔离进程覆盖增强（v1.1.0）**
-    - 支持 EC PKCS#8 与 SEC1 私钥、损坏条目容错与多条目评分优选；补齐 `deviceLocked` / `earlyBootEnded` / `setAdditionalAttestationInfo` 拦截路由与 `import_key` 的 `EARLY_BOOT_ONLY` 拒绝；支持隔离服务与 SDK Sandbox 子进程 UID 发现及运行期动态学习。
+![Release](https://img.shields.io/github/v/release/basic409/PhaseTEE?label=Release&color=059669)
+![Build](https://img.shields.io/github/actions/workflow/status/basic409/PhaseTEE/build.yml?branch=main&label=CI)
+![Android](https://img.shields.io/badge/Android-10%20%E2%80%93%2016-blue)
+![Host](https://img.shields.io/badge/Runtime-PhaseRoot-purple)
+![WebUI](https://img.shields.io/badge/WebUI-100%25%20Offline-0ea5e9)
 
-## 模块适配与 WebUI
+[特性概览](#特性概览) · [工作原理](#工作原理) · [快速开始](#快速开始) · [文档导航](#文档导航) · [源码构建](#从源码构建)
 
-- `module/module.prop`：`id=phasetee`，`name=PhaseTEE`，数据目录沿用 `/data/adb/teesim`，内置 `updateJson` 供 PhaseRoot Manager 自动检查更新。
-- `module/webroot/`：100% 离线、严格 CSP、默认简体中文与清爽浅色主题（暖灰画布 + 纯白卡片 + 翡翠绿点缀，深色主题可按需切换）、顶栏一键中/EN 切换，三页简洁架构（主页 / 选择应用 / 设置）。
+</div>
 
-## 构建
+---
 
-```bash
-./gradlew zipRelease
+## 特性概览
+
+| 模块 | 能力 | 说明 |
+| :--- | :--- | :--- |
+| **KeyMint / Keystore2 代理** | 双模式支持 | 在 `keystore2` 进程内拦截 KeyMint 事务；支持 Android 10–16（KeyMint HAL 与 legacy Keystore） |
+| **StrongBox 策略** | 双 Keybox / 原生回退 | 支持独立 `keyboxStrongBox`；无独立 Keybox 时可对目标应用开启原生 `HARDWARE_TYPE_UNAVAILABLE` 回退 TEE |
+| **多方案与作用域** | 细粒度路由 | 按包名、多用户（`pkg@user`）或 `uid:N` 分配独立 Keybox；自动覆盖隔离服务与 SDK Sandbox 子进程 |
+| **Keybox 与证书** | 高容错解析 | 支持 EC PKCS#8 / SEC1、RSA PKCS#1 / PKCS#8、大小写无关标签、坏条目容错与 RKP 状态解析 |
+| **证书链修补** | 协议规范合规 | Patch 模式保留真实硬件密钥 Blob、重签叶证书并修补 Root of Trust，严格遵循 RFC 4055 / RFC 5758 编码 |
+| **离线 WebUI** | 零外部请求 | 严格 CSP、默认简体中文（可切换英文）、浅色/深色主题；覆盖方案、应用、Keybox、密钥与日志管理 |
+| **PhaseRoot 集成** | 原生模块生命周期 | 适配 `prctl` 生命周期与 `trusted_avc` 执行域；支持自检、热恢复与 `update.json` OTA 检查 |
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    A["目标应用<br/>KeyStore / KeyMint API"] --> K["keystore2 守护进程"]
+    K --> B{"进程内拦截器<br/>libteesim_keymint.so"}
+    B -->|"非目标调用"| H["真实硬件 HAL<br/>原样透传"]
+    B -->|"Patch 模式"| H
+    H --> R1["重签叶证书 + 修补 Root of Trust"]
+    B -->|"Generation 模式"| T["内置 Rust kmr-ta<br/>进程内生成并签名"]
+    T --> R2["Keybox 证书链输出"]
+    R1 --> K
+    R2 --> K
 ```
 
-产物输出至 `out/PhaseTEE-<version>-Release.zip`（arm64-v8a）。
+| 签发模式 | 密钥 Blob 归属 | 证书链来源 | 适用场景 |
+| :--- | :--- | :--- | :--- |
+| **`patch`（默认）** | 保留真实硬件密钥 Blob，后续运算转发真实 HAL | 真实 HAL 生成叶证书后由 Keybox 重签并修补 Root of Trust | 需要密钥真实留在硬件 TEE 中、仅替换证书链的应用 |
+| **`generation`** | 由内置 Rust `kmr-ta` 软件生成并管理 | 由 Keybox 批次密钥直接签发完整证书链 | 硬件 TEE 不可用、导入密钥或需要完全受控链的场景 |
+
+## 快速开始
+
+> [!NOTE]
+> 运行环境要求 **PhaseRoot** 宿主（`HOST_ABI_VERSION=2` 及以上）。如同时安装并启用了 TrickyStore，请先禁用并重启设备，避免占用同一 Keystore 路径。
+
+1. **安装模块**  
+   在 PhaseRoot Manager 中刷入 `PhaseTEE-<version>-Release.zip`，或推送模块目录后使用 `prctl` 管理。
+2. **武装与自检**  
+   模块默认 `autostart=true` 在 `service` 阶段自动启动；手动运维可使用随附脚本：
+   ```bash
+   sh stage.sh arm        # 立即武装并注入 keystore
+   sh stage.sh status     # 查看守护与 keystore 拦截状态（支持 --json）
+   sh stage.sh selftest   # 检查清单、二进制、数据目录与能力表
+   sh stage.sh stop       # 撤防并恢复系统属性
+   ```
+3. **配置 Keybox 与目标应用**  
+   默认数据目录为 `/data/adb/teesim/`：将 Keybox 放入 `keybox.xml`（若存在 TrickyStore 的 Keybox 会自动导入），编辑 `config.json` 或直接在管理器 **WebUI** 中选择应用与配置方案。完整字段说明见 [配置指南](docs/CONFIGURATION.md)。
+
+## 文档导航
+
+| 文档 | 内容 | 适用读者 |
+| :--- | :--- | :--- |
+| [配置指南 `docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | `config.json` 全字段表格、StrongBox 策略对比、`patchLevel` 与 `apps` 语法 | 日常使用与调优 |
+| [漏洞与稳定性修复 `docs/STABILITY.md`](docs/STABILITY.md) | 相对上游 `83f75fc` 的全部漏洞点修复、协议合规修正与兼容性改进表格 | 升级核对与问题排查 |
+| [架构与目录说明 `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 源码组件职责矩阵、运行时文件与套接字说明、WebUI 离线架构 | 二次开发与审计 |
+| [更新日志 `module/changelog.md`](module/changelog.md) | 各版本发布说明（同时作为 GitHub Release 正文） | 关注版本变化的所有人 |
+
+## 从源码构建
+
+CI 环境固定使用 JDK 21、Android NDK `28.2.13676358`、CMake `3.22.1` 与 `cargo-ndk 4.1.2`。
+
+| 任务 | 命令 | 输出 / 作用 |
+| :--- | :--- | :--- |
+| Release 模块包 | `./gradlew zipRelease` | `out/PhaseTEE-1.1.0-Release.zip`（R8 压缩 `classes.dex`） |
+| Debug 模块包 | `./gradlew zipDebug` | `out/PhaseTEE-1.1.0-Debug.zip`（含完整 APK 与详细日志） |
+| Rust TA 静态检查 | `./rust/build.sh clippy` | 校验 `teesim-km` crate 的 cast 限制与类型检查 |
+| WebUI 语法检查 | `./gradlew checkWebrootJs` | 对所有 ES Module 执行 `node --input-type=module --check` |
+| WebUI 单元测试 | `node --test module/webroot/tests/domain.test.mjs` | 校验 i18n 词条一致性、配置校验与保存回滚逻辑 |
+
+## 致谢与许可
+
+- 上游项目：[JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)
+- 参考 AOSP KeyMint 参考 TA（`kmr-ta` / `kmr-wire`）与 BoringSSL
+- 遵循仓库根目录 [LICENSE](LICENSE) 与 [NOTICE](NOTICE)。

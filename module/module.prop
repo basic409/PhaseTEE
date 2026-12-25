@@ -1,6 +1,6 @@
 # PhaseRoot 模块清单（HOST_ABI_VERSION=2 / MODULE_RUNTIME_VERSION=5）
 # PhaseTEE：基于上游 JingMatrix/TEESimulator (dev 83f75fc) 的 PhaseRoot 下游分支。
-# v1.1.0：深度增强隐蔽性（StrongBox 双 Keybox / 原生屏蔽、安全世界延迟模型、标识符去特征化）与 Keybox/Keystore2 稳定性。
+# v1.1.0：修复 StrongBox、证书编码、注入握手与事务路由等漏洞点，增强 Keybox 与 Keystore2 稳定性。
 id=phasetee
 name=PhaseTEE
 version=1.1.0

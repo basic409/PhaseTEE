@@ -558,7 +558,7 @@ test("settings view stealth & StrongBox toggles persist config", async () => {
   await createSettingsView(mount, ctx).load();
 
   const collectSwitches = () => {
-    const card = mount.children.find((c) => findEl(c, (el) => el.textContent === "隐蔽性与 StrongBox 策略"));
+    const card = mount.children.find((c) => findEl(c, (el) => el.textContent === "StrongBox 与兼容策略"));
     assert.ok(card, "stealth card should render");
     const out = [];
     const walk = (n) => {

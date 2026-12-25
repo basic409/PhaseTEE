@@ -29,6 +29,7 @@ export function entryToken(pkg, userId) {
 
 export const FIELDS = [
   { key: "keybox", path: ["keybox"], label: "Keybox", group: "attestation", type: "keybox", re: KEYBOX_RE, required: true, default: "keybox.xml" },
+  { key: "keyboxStrongBox", path: ["keyboxStrongBox"], label: "StrongBox Keybox", group: "attestation", type: "keybox", re: KEYBOX_RE, required: false, default: "" },
   { key: "mode", path: ["mode"], label: "Operation mode", group: "attestation", type: "segment", options: ["patch", "generation"], required: true, default: "patch", re: MODE_RE },
   { key: "applyProperties", path: ["applyProperties"], label: "Apply to system properties", group: "attestation", type: "toggle", required: false, default: false, exclusive: "write the device's system properties" },
   { key: "patchSystem", path: ["patchLevel", "system"], label: "System patch", group: "levels", type: "patch", re: PATCH_RE, required: false, default: "system_property" },
@@ -57,6 +58,23 @@ export function emptyProfile() {
   return p;
 }
 
+export function strongBoxOf(config) {
+  const sb = config && config.strongBox;
+  const forceBroken = !!(sb && typeof sb === "object" && !Array.isArray(sb) && sb.forceBroken === true);
+  return { forceBroken };
+}
+
+export function stealthOf(config) {
+  const st = config && config.stealth;
+  const timingModel = !(st && typeof st === "object" && !Array.isArray(st) && st.timingModel === false);
+  return { timingModel };
+}
+
 export function emptyConfig() {
-  return { version: VERSION, profiles: {} };
+  return {
+    version: VERSION,
+    strongBox: { forceBroken: false },
+    stealth: { timingModel: true },
+    profiles: {},
+  };
 }

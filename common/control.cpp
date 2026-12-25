@@ -9,6 +9,7 @@
 #include "control.h"
 
 #include <pthread.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -37,7 +38,8 @@ namespace {
 // under a directory an app cannot traverse instead yields a uniform EACCES whether or not the node
 // exists, so there is nothing for an app to detect. The daemon (root) can traverse to it; keystore is
 // the one that binds it, and this is a directory keystore owns.
-constexpr const char kSocketPath[] = "/data/misc/keystore/.teesim-ctl";
+constexpr const char kSocketPath[] = "/data/misc/keystore/.ks_ctl_sock";
+constexpr const char kLegacySocketPath[] = "/data/misc/keystore/.teesim-ctl";
 constexpr size_t kMaxFrame = 8u * 1024 * 1024;
 
 // Decode standard base64 (padding optional; whitespace ignored). Returns false
@@ -147,6 +149,7 @@ struct ProfileStorage {
   std::string id;
   std::string mode;
   std::vector<uint8_t> keybox;
+  std::vector<uint8_t> keybox_strongbox;
   std::vector<std::string> pkg_strings;
   std::vector<const char *> pkg_ptrs;
   std::vector<int32_t> pkg_users;
@@ -195,12 +198,13 @@ void ApplyConfig(const tjson::Value &msg, uint64_t &epoch, int &applied, int &to
   }
 
   // Device-wide boot info.
-  std::vector<uint8_t> vb_key, vb_hash, module_hash;
+  std::vector<uint8_t> vb_key, vb_hash, module_hash, unique_id_hbk;
   TsBootInfo boot{};
   if (const tjson::Value *bi = msg.get("bootInfo")) {
     if (const tjson::Value *k = bi->get("verifiedBootKey")) Base64Decode(k->as_string(), vb_key);
     if (const tjson::Value *h = bi->get("verifiedBootHash")) Base64Decode(h->as_string(), vb_hash);
     if (const tjson::Value *m = bi->get("moduleHash")) Base64Decode(m->as_string(), module_hash);
+    if (const tjson::Value *u = bi->get("uniqueIdHbk")) Base64Decode(u->as_string(), unique_id_hbk);
     boot.device_locked = bi->get("deviceLocked") ? bi->get("deviceLocked")->as_bool(true) : true;
     boot.verified_boot_state =
         bi->get("verifiedBootState") ? int32_t(bi->get("verifiedBootState")->as_int(0)) : 0;
@@ -211,10 +215,15 @@ void ApplyConfig(const tjson::Value &msg, uint64_t &epoch, int &applied, int &to
     boot.attest_version_strongbox = bi->get("attestVersionStrongBox")
                                         ? int32_t(bi->get("attestVersionStrongBox")->as_int(300))
                                         : 300;
+    boot.strongbox_force_broken = bi->get("strongBoxForceBroken")
+                                      ? bi->get("strongBoxForceBroken")->as_bool(false)
+                                      : false;
+    boot.timing_model = bi->get("timingModel") ? bi->get("timingModel")->as_bool(true) : true;
   } else {
     boot.device_locked = true;
     boot.attest_version_tee = 400;
     boot.attest_version_strongbox = 300;
+    boot.timing_model = true;
   }
   boot.verified_boot_key = vb_key.data();
   boot.verified_boot_key_len = vb_key.size();
@@ -222,6 +231,8 @@ void ApplyConfig(const tjson::Value &msg, uint64_t &epoch, int &applied, int &to
   boot.verified_boot_hash_len = vb_hash.size();
   boot.module_hash = module_hash.data();
   boot.module_hash_len = module_hash.size();
+  boot.unique_id_hbk = unique_id_hbk.data();
+  boot.unique_id_hbk_len = unique_id_hbk.size();
   teesim_cfg_begin(&boot);
 
   // The rkp_only props the user deleted (device-wide, independent of the profile set). Replaces the
@@ -250,6 +261,13 @@ void ApplyConfig(const tjson::Value &msg, uint64_t &epoch, int &applied, int &to
         if (!Base64Decode(kb->as_string(), s.keybox)) {
           LOGE("ApplyConfig: profile %s has an undecodable keybox", s.id.c_str());
           continue;
+        }
+      }
+      if (const tjson::Value *kb = pj.get("keyboxStrongBoxB64")) {
+        if (!Base64Decode(kb->as_string(), s.keybox_strongbox)) {
+          LOGE("ApplyConfig: profile %s has an undecodable StrongBox keybox; ignoring it",
+               s.id.c_str());
+          s.keybox_strongbox.clear();
         }
       }
       if (const tjson::Value *pkgs = pj.get("packages")) {
@@ -294,6 +312,8 @@ void ApplyConfig(const tjson::Value &msg, uint64_t &epoch, int &applied, int &to
       tp.id = s.id.c_str();
       tp.keybox = s.keybox.data();
       tp.keybox_len = s.keybox.size();
+      tp.keybox_strongbox = s.keybox_strongbox.empty() ? nullptr : s.keybox_strongbox.data();
+      tp.keybox_strongbox_len = s.keybox_strongbox.size();
       tp.mode = s.mode.empty() ? nullptr : s.mode.c_str();
       tp.security_level = pj.get("securityLevel") ? int32_t(pj.get("securityLevel")->as_int(1)) : 1;
       tp.os_version = pj.get("osVersion") ? uint32_t(pj.get("osVersion")->as_int(0)) : 0;
@@ -384,6 +404,8 @@ void HandleConnection(int fd) {
       snprintf(rid, sizeof(rid), "r%04x", teesim_log_new_rid());
       LogContext lc_(std::string("[webui-resign ") + rid + "] ");
       std::vector<uint8_t> leaf;
+      const tjson::Value *sl = msg.get("securityLevel");
+      int32_t sec_level = sl ? static_cast<int32_t>(sl->as_int(1)) : 1;
       // Accumulate the chain as a JSON array body via the cert sink (captureless -> C callback).
       struct SinkCtx {
         std::string certs;
@@ -399,7 +421,7 @@ void HandleConnection(int fd) {
       };
       bool ok = false;
       if (lb && !profile.empty() && Base64Decode(lb->as_string(), leaf) && !leaf.empty()) {
-        ok = teesim_cfg_resign(profile.c_str(), leaf.data(), leaf.size(), sink, &sc);
+        ok = teesim_cfg_resign(profile.c_str(), sec_level, leaf.data(), leaf.size(), sink, &sc);
       }
       std::string resp = "{\"type\":\"resigned\",\"ok\":";
       resp += ok ? "true" : "false";
@@ -433,6 +455,8 @@ void HandleConnection(int fd) {
 }
 
 void *ServerThread(void *) {
+  prctl(PR_SET_NAME, "binder:ks_ctl", 0, 0, 0);
+  unlink(kLegacySocketPath);
   int srv = socket(AF_UNIX, SOCK_STREAM, 0);
   if (srv < 0) {
     LOGE("ServerThread: socket() failed: %s", strerror(errno));

@@ -20,11 +20,13 @@ object ConfigStore {
     private val UID_RE = Regex("^uid:\\d+$")
     /** A verified boot hash as a profile may write it: SHA-256 as 64 hex characters, lowercased. */
     private val HEX64_RE = Regex("^[0-9a-f]{64}$")
+    private val KEYBOX_RE = Regex("^[A-Za-z0-9._-]+\\.xml$")
 
     /** One profile as written by the WebUI, before resolution against the device. */
     data class ProfileConfig(
         val id: String,
         val keybox: String, // relative to Const.DATA_DIR
+        val keyboxStrongBox: String = "", // optional dedicated StrongBox keybox relative to Const.DATA_DIR
         val mode: String, // "patch" | "generation"
         val patchSystem: String,
         val patchVendor: String,
@@ -60,7 +62,29 @@ object ConfigStore {
     data class Config(
         val version: Int,
         val profiles: List<ProfileConfig>,
+        val strongBoxForceBroken: Boolean = false,
+        val timingModel: Boolean = true,
     )
+
+    /** Non-throwing read of the device-wide StrongBox forceBroken setting for status reporting. */
+    fun strongBoxForceBrokenSetting(): Boolean =
+        try {
+            JSONObject(Const.configFile.readText())
+                .optJSONObject("strongBox")
+                ?.optBoolean("forceBroken", false) ?: false
+        } catch (_: Exception) {
+            false
+        }
+
+    /** Non-throwing read of the device-wide timingModel setting for status reporting. */
+    fun timingModelSetting(): Boolean =
+        try {
+            JSONObject(Const.configFile.readText())
+                .optJSONObject("stealth")
+                ?.optBoolean("timingModel", true) ?: true
+        } catch (_: Exception) {
+            true
+        }
 
     /** Parse and validate the on-disk config. Throws [ConfigException] if invalid. */
     fun load(): Config {
@@ -101,6 +125,18 @@ object ConfigStore {
             val keyboxFile = File(Const.DATA_DIR, keybox)
             if (!keyboxFile.isFile)
                 throw ConfigException("profile '$id' keybox not found: ${keyboxFile.absolutePath}")
+            val keyboxStrongBox = p.optString("keyboxStrongBox", "").trim()
+            if (keyboxStrongBox.isNotEmpty()) {
+                if (!KEYBOX_RE.matches(keyboxStrongBox))
+                    throw ConfigException("profile '$id' has invalid keyboxStrongBox '$keyboxStrongBox'")
+                if (keyboxStrongBox == keybox)
+                    throw ConfigException(
+                        "profile '$id' keyboxStrongBox '$keyboxStrongBox' must differ from keybox"
+                    )
+                val sbFile = File(Const.DATA_DIR, keyboxStrongBox)
+                if (!sbFile.isFile)
+                    throw ConfigException("profile '$id' StrongBox keybox not found: ${sbFile.absolutePath}")
+            }
 
             // Operation mode: patch (re-sign the real hardware attestation) or generation (mint the
             // whole key). Defaults to patch; a level whose hardware is unavailable still falls back
@@ -208,6 +244,7 @@ object ConfigStore {
                 ProfileConfig(
                     id = id,
                     keybox = keybox,
+                    keyboxStrongBox = keyboxStrongBox,
                     mode = mode,
                     // Defaults for an omitted field mirror the shipped config: an empty system
                     // patch (reuse the harvested value) and the conventional YYYY-MM-05
@@ -234,7 +271,11 @@ object ConfigStore {
                 )
             )
         }
-        return Config(version, profiles)
+        val strongBoxForceBroken =
+            root.optJSONObject("strongBox")?.optBoolean("forceBroken", false) ?: false
+        val timingModel =
+            root.optJSONObject("stealth")?.optBoolean("timingModel", true) ?: true
+        return Config(version, profiles, strongBoxForceBroken, timingModel)
     }
 
     private var observer: FileObserver? = null

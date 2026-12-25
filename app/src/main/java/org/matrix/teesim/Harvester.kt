@@ -42,7 +42,6 @@ import org.json.JSONObject
 object Harvester {
 
     private const val OID = "1.3.6.1.4.1.11129.2.1.17"
-    private const val CHECK_ALIAS = "TEESimulator_AttestationCheck"
 
     // KeyDescription SEQUENCE field indices.
     private const val KD_ATTEST_VERSION = 0
@@ -932,13 +931,14 @@ object Harvester {
         // the next line. Only the plain TEE attempt — the one [generateAndFetchLeaf] falls back
         // to, after which there is nothing left to try — means the device has no working keystore.
         val lastResort = !withDeviceIds && !strongBox
+        val probeAlias = "ks_probe_" + ByteArray(8).also { SecureRandom().nextBytes(it) }.toHex()
         return try {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val gen =
                 KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
             val challenge = ByteArray(16).also { SecureRandom().nextBytes(it) }
             val builder =
-                KeyGenParameterSpec.Builder(CHECK_ALIAS, KeyProperties.PURPOSE_SIGN)
+                KeyGenParameterSpec.Builder(probeAlias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
                     .setAttestationChallenge(challenge)
@@ -951,8 +951,8 @@ object Harvester {
             gen.initialize(builder.build())
             gen.generateKeyPair()
 
-            val chain = ks.getCertificateChain(CHECK_ALIAS)
-            ks.deleteEntry(CHECK_ALIAS) // always clean up
+            val chain = ks.getCertificateChain(probeAlias)
+            ks.deleteEntry(probeAlias) // always clean up
             if (chain.isNullOrEmpty()) {
                 if (lastResort)
                     SystemLogger.warning("Harvester: empty certificate chain (no working TEE?)")
@@ -978,7 +978,7 @@ object Harvester {
             try {
                 KeyStore.getInstance("AndroidKeyStore")
                     .apply { load(null) }
-                    .deleteEntry(CHECK_ALIAS)
+                    .deleteEntry(probeAlias)
             } catch (ignored: Exception) {}
             null
         }

@@ -199,6 +199,8 @@ pub unsafe extern "C" fn teesim_km_init_ex(
     attest_version_tee: i32,
     attest_version_strongbox: i32,
     ids: *const TsDeviceIds,
+    unique_id_hbk: *const u8,
+    unique_id_hbk_len: usize,
 ) -> *mut Ta {
     init_logging();
     let result = catch_unwind(AssertUnwindSafe(|| {
@@ -257,6 +259,7 @@ pub unsafe extern "C" fn teesim_km_init_ex(
             attest_version_tee,
             attest_version_strongbox,
             attestation_ids,
+            unique_id_hbk: take_bytes(unique_id_hbk, unique_id_hbk_len),
         };
         match Ta::new_ex(cfg) {
             Ok(ta) => Some(Box::into_raw(Box::new(ta))),

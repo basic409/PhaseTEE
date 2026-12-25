@@ -39,6 +39,10 @@ typedef struct {
   bool strongbox_available;  // device can produce a real StrongBox-backed key; gates patch at that level
   int32_t attest_version_tee;        // harvested KeyMint HAL version at TEE (attestationVersion)
   int32_t attest_version_strongbox;  // harvested KeyMint HAL version at StrongBox (TEE value if broken)
+  bool strongbox_force_broken;       // present StrongBox as broken to target apps (per-target hiding)
+  bool timing_model;                 // model secure-world latency on TA operations
+  const uint8_t *unique_id_hbk;      // per-device unique-ID HBK seed (NULL/0 = derive deterministically)
+  size_t unique_id_hbk_len;
 } TsBootInfo;
 
 // One fully-resolved profile from a config push. All strings/bytes are borrowed
@@ -47,6 +51,9 @@ typedef struct {
   const char *id;
   const uint8_t *keybox;
   size_t keybox_len;
+  // Optional dedicated StrongBox keybox (NULL/0 = share `keybox` across both levels).
+  const uint8_t *keybox_strongbox;
+  size_t keybox_strongbox_len;
   const char *mode;  // "patch" | "generation"; NULL defaults to generation
   int32_t security_level;  // 0 Software, 1 TEE, 2 StrongBox
   uint32_t os_version;
@@ -96,8 +103,8 @@ int teesim_cfg_commit(uint64_t epoch, char *err, size_t err_len);
 // unknown or the re-sign fails (the keystore1 interceptor, which has no patch mode, always returns
 // false). Runs on the control thread, against the live profile set.
 typedef void (*TsCertSink)(void *ctx, const uint8_t *der, size_t der_len);
-bool teesim_cfg_resign(const char *profile_id, const uint8_t *leaf, size_t leaf_len,
-                       TsCertSink sink, void *ctx);
+bool teesim_cfg_resign(const char *profile_id, int32_t security_level, const uint8_t *leaf,
+                       size_t leaf_len, TsCertSink sink, void *ctx);
 // Which hook this lib is, for the hello message: "keymint" or "keystore1".
 const char *teesim_hook_name(void);
 

@@ -14,6 +14,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <climits>
 #include <csignal>
 #include <cstdio>
@@ -269,6 +270,7 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
         void *socket_addr;
         void *bind_addr;
         void *recvmsg_addr;
+        void *setsockopt_addr;
         void *close_addr;
         void *errno_addr; // Address of __errno for getting remote errno.
     } funcs{};
@@ -277,6 +279,7 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
     funcs.socket_addr = find_func_addr(local_map, remote_map, constants::kLibcModule, "socket");
     funcs.bind_addr = find_func_addr(local_map, remote_map, constants::kLibcModule, "bind");
     funcs.recvmsg_addr = find_func_addr(local_map, remote_map, constants::kLibcModule, "recvmsg");
+    funcs.setsockopt_addr = find_func_addr(local_map, remote_map, constants::kLibcModule, "setsockopt");
     funcs.close_addr = find_func_addr(local_map, remote_map, constants::kLibcModule, "close");
     funcs.errno_addr = find_func_addr(local_map, remote_map, constants::kLibcModule, "__errno");
 
@@ -319,6 +322,20 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
         return std::nullopt;
     }
 
+    bool passcred_enabled = false;
+    if (funcs.setsockopt_addr) {
+        int one = 1;
+        auto one_remote = push_memory(pid, regs, &one, sizeof(one));
+        if (one_remote) {
+            auto sc_args = std::vector<uintptr_t>{
+                static_cast<uintptr_t>(remote_fd), SOL_SOCKET, SO_PASSCRED, one_remote, sizeof(one)};
+            if (remote_call(pid, regs, reinterpret_cast<uintptr_t>(funcs.setsockopt_addr),
+                            libc_return_addr, sc_args) == 0) {
+                passcred_enabled = true;
+            }
+        }
+    }
+
     // Generate a unique magic string for the abstract Unix domain socket path.
     auto magic = generateMagic(constants::kMagicLength);
     struct sockaddr_un sock_addr{.sun_family = AF_UNIX, .sun_path = {0}};
@@ -345,8 +362,9 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
     }
     LOGD("transfer_fd_to_remote: remote socket bound to %s", magic.c_str());
 
-    // Prepare control message buffer for SCM_RIGHTS (file descriptor passing).
-    char cmsgbuf[CMSG_SPACE(sizeof(int))] = {0};
+    // Prepare control message buffer for SCM_RIGHTS (+ SCM_CREDENTIALS when SO_PASSCRED is set).
+    constexpr size_t kCmsgCap = CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct ucred));
+    char cmsgbuf[kCmsgCap] = {0};
 
     // Push the control message buffer to the remote process's stack.
     auto remote_cmsgbuf = push_memory(pid, regs, &cmsgbuf, sizeof(cmsgbuf));
@@ -359,7 +377,7 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
     // Prepare msghdr structure for recvmsg call.
     struct msghdr msg_hdr{};
     msg_hdr.msg_control = reinterpret_cast<void *>(remote_cmsgbuf);
-    msg_hdr.msg_controllen = sizeof(cmsgbuf);
+    msg_hdr.msg_controllen = passcred_enabled ? kCmsgCap : CMSG_SPACE(sizeof(int));
 
     // Push the msghdr structure to the remote process's stack.
     auto remote_hdr = push_memory(pid, regs, &msg_hdr, sizeof(msg_hdr));
@@ -380,6 +398,7 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
     // Prepare the local msghdr for sending the file descriptor.
     // The msg_control and msg_name fields of the local msghdr are set up.
     msg_hdr.msg_control = &cmsgbuf; // Use local cmsgbuf for sending.
+    msg_hdr.msg_controllen = CMSG_SPACE(sizeof(int));
     msg_hdr.msg_name = &sock_addr;
     msg_hdr.msg_namelen = addr_len;
 
@@ -417,23 +436,45 @@ static std::optional<int> transfer_fd_to_remote(int pid, const char *lib_path, s
         return std::nullopt;
     }
 
-    // Read the control message buffer back from the remote process to extract the FD.
-    if (read_proc(pid, remote_cmsgbuf, &cmsgbuf, sizeof(cmsgbuf)) != sizeof(cmsgbuf)) {
+    // Read back the kernel-updated msghdr and control message buffer from the remote process.
+    struct msghdr remote_out_hdr{};
+    if (read_proc(pid, remote_hdr, &remote_out_hdr, sizeof(remote_out_hdr)) !=
+        static_cast<ssize_t>(sizeof(remote_out_hdr))) {
+        LOGE("transfer_fd_to_remote: read message header failed");
+        close_remote(remote_fd);
+        return std::nullopt;
+    }
+    memset(cmsgbuf, 0, sizeof(cmsgbuf));
+    if (read_proc(pid, remote_cmsgbuf, &cmsgbuf, sizeof(cmsgbuf)) != static_cast<ssize_t>(sizeof(cmsgbuf))) {
         LOGE("transfer_fd_to_remote: read control message buffer failed");
         close_remote(remote_fd);
         return std::nullopt;
     }
 
-    // Parse the control message to get the transferred FD.
-    auto *cmsg = CMSG_FIRSTHDR(&msg_hdr);
-    if (!cmsg || cmsg->cmsg_len != CMSG_LEN(sizeof(int)) || cmsg->cmsg_level != SOL_SOCKET ||
-        cmsg->cmsg_type != SCM_RIGHTS) {
-        LOGE("transfer_fd_to_remote: remote control message is not SCM_RIGHTS");
+    struct msghdr local_hdr{};
+    local_hdr.msg_control = cmsgbuf;
+    local_hdr.msg_controllen =
+        std::min(static_cast<size_t>(remote_out_hdr.msg_controllen), sizeof(cmsgbuf));
+    int transferred_fd = -1;
+    bool cred_ok = !passcred_enabled;
+    for (auto *cmsg = CMSG_FIRSTHDR(&local_hdr); cmsg != nullptr;
+         cmsg = CMSG_NXTHDR(&local_hdr, cmsg)) {
+        if (cmsg->cmsg_level != SOL_SOCKET) continue;
+        if (cmsg->cmsg_type == SCM_RIGHTS && cmsg->cmsg_len >= CMSG_LEN(sizeof(int))) {
+            memcpy(&transferred_fd, CMSG_DATA(cmsg), sizeof(int));
+        } else if (cmsg->cmsg_type == SCM_CREDENTIALS &&
+                   cmsg->cmsg_len >= CMSG_LEN(sizeof(struct ucred))) {
+            struct ucred cred{};
+            memcpy(&cred, CMSG_DATA(cmsg), sizeof(cred));
+            cred_ok = (cred.uid == getuid() && cred.pid == getpid());
+        }
+    }
+    if (transferred_fd < 0 || !cred_ok) {
+        LOGE("transfer_fd_to_remote: SCM_RIGHTS/credentials validation failed (cred_ok=%d)", cred_ok ? 1 : 0);
+        if (transferred_fd >= 0) close_remote(transferred_fd);
         close_remote(remote_fd);
         return std::nullopt;
     }
-
-    int transferred_fd = *reinterpret_cast<int *>(CMSG_DATA(cmsg));
     LOGI("transfer_fd_to_remote: library fd=%d is remote fd=%d", local_lib_fd.operator const int &(), transferred_fd);
 
     // Close the remote socket.
@@ -555,8 +596,10 @@ static std::optional<uintptr_t> remote_dlopen(int pid, struct user_regs_struct &
         return std::nullopt;
     }
 
-    LOGI("remote_dlopen: loaded %s handle=%p", lib_path,
-         reinterpret_cast<void *>(remote_handle));
+    if (auto dlerr_addr = find_func_addr(local_map, remote_map, constants::kLibdlModule, "dlerror")) {
+        remote_call(pid, regs, reinterpret_cast<uintptr_t>(dlerr_addr), libc_return_addr, {});
+    }
+    LOGI("remote_dlopen: loaded handle=%p", reinterpret_cast<void *>(remote_handle));
     return remote_handle;
 }
 
@@ -603,6 +646,9 @@ static std::optional<uintptr_t> remote_find_entry(int pid, struct user_regs_stru
         return std::nullopt;
     }
 
+    if (auto dlerr_addr = find_func_addr(local_map, remote_map, constants::kLibdlModule, "dlerror")) {
+        remote_call(pid, regs, reinterpret_cast<uintptr_t>(dlerr_addr), libc_return_addr, {});
+    }
     LOGI("remote_find_entry: %s=%p", entry_name, reinterpret_cast<void *>(entry_addr));
     // Found via a remote dlsym rather than find_func_addr, so register it for the "call %s" trace
     // of invoking it below.
@@ -708,7 +754,7 @@ static std::optional<uintptr_t> inject_via_staging(int pid, struct user_regs_str
 
     // Generate a random path in /data/local/tmp
     // /data/local/tmp is chosen because it is traversable by most contexts.
-    std::string staged_path = "/data/local/tmp/lib" + generateMagic(8) + ".so";
+    std::string staged_path = "/data/local/tmp/libpt_" + generateMagic(10) + ".so";
 
     // Ensure the file is deleted when this function exits (Success or Failure).
     // The kernel keeps the inode alive for the mapped process even after unlink.
@@ -921,8 +967,9 @@ bool inject_library(int pid, const char *lib_path, const char *entry_name) {
             remote_lib_guard.emplace(pid, remote_fd);
             remote_lib_guard->set_libc_return_addr(reinterpret_cast<uintptr_t>(libc_return_addr));
 
-            handle_opt = remote_dlopen(pid, current_regs, local_map, remote_map, remote_fd, lib_path,
-                                       reinterpret_cast<uintptr_t>(libc_return_addr));
+            std::string loader_name = "libpt_" + generateMagic(10) + ".so";
+            handle_opt = remote_dlopen(pid, current_regs, local_map, remote_map, remote_fd,
+                                       loader_name.c_str(), reinterpret_cast<uintptr_t>(libc_return_addr));
         } else {
             LOGW("inject_library: fd transfer of %s to target=%d failed", lib_path, pid);
         }

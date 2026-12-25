@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { MESSAGES, t, setLang, getLang } from "../js/i18n.js";
-import { emptyConfig, emptyProfile, entryToken, splitEntry, APP_ENTRY_RE } from "../js/domain/schema.js";
+import { emptyConfig, emptyProfile, entryToken, splitEntry, APP_ENTRY_RE, strongBoxOf, stealthOf } from "../js/domain/schema.js";
 import { validateConfig, validateProfile } from "../js/domain/validate.js";
 import { safeName } from "../js/data/keybox-io.js";
 
@@ -500,4 +500,83 @@ test("settings view keybox save failure restores config and reports error", asyn
   assert.equal(toastEl.textContent, "设置已保存");
   assert.equal(sampleConfig.profiles.default.keybox, "new.xml");
   globalThis.window.ksu.exec = originalExec;
+});
+
+test("StrongBox and stealth config defaults, backward compat, and validation", () => {
+  const cfg = emptyConfig();
+  assert.deepEqual(cfg.strongBox, { forceBroken: false });
+  assert.deepEqual(cfg.stealth, { timingModel: true });
+  assert.equal(emptyProfile().keyboxStrongBox, "");
+
+  const legacy = { version: 1, profiles: { p: { keybox: "keybox.xml", mode: "patch", apps: ["com.a"] } } };
+  assert.deepEqual(strongBoxOf(legacy), { forceBroken: false });
+  assert.deepEqual(stealthOf(legacy), { timingModel: true });
+  assert.equal(validateConfig(legacy).ok, true);
+
+  assert.equal(validateConfig({ version: 1, strongBox: [], profiles: {} }).ok, false);
+  assert.equal(validateConfig({ version: 1, stealth: "yes", profiles: {} }).ok, false);
+
+  const a = emptyProfile(); a.keybox = "tee.xml"; a.keyboxStrongBox = "sb.xml"; a.apps = ["com.a"];
+  const b = emptyProfile(); b.keybox = "tee.xml"; b.keyboxStrongBox = "sb.xml"; b.apps = ["com.b"];
+  assert.equal(validateConfig({ version: 1, profiles: { a, b } }).ok, true);
+
+  const badFmt = emptyProfile(); badFmt.keybox = "tee.xml"; badFmt.keyboxStrongBox = "../sb.txt";
+  assert.ok(validateProfile("badFmt", badFmt).some((e) => e.field === "keyboxStrongBox"));
+
+  const sameKb = emptyProfile(); sameKb.keybox = "tee.xml"; sameKb.keyboxStrongBox = "tee.xml";
+  assert.ok(validateProfile("sameKb", sameKb).some((e) => e.field === "keyboxStrongBox"));
+});
+
+test("settings view stealth & StrongBox toggles persist config", async () => {
+  const sampleConfig = {
+    version: 1,
+    strongBox: { forceBroken: false },
+    stealth: { timingModel: true },
+    profiles: {
+      default: {
+        keybox: "keybox.xml",
+        keyboxStrongBox: "",
+        mode: "patch",
+        apps: ["com.example.selected"],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const { El, byId } = makeDomEnv({ ok: true, apps: [] }, sampleConfig);
+  byId.set("toast", new El("div"));
+  const saved = [];
+  const ctx = {
+    loadConfig: async () => ({ ok: true, config: JSON.parse(JSON.stringify(sampleConfig)) }),
+    saveConfig: async (cfg) => {
+      saved.push(JSON.parse(JSON.stringify(cfg)));
+      return { ok: true };
+    },
+    openLogsSheet() {},
+  };
+  const { createSettingsView } = await import("../js/views/settings-view.js");
+  const mount = document.createElement("section");
+  await createSettingsView(mount, ctx).load();
+
+  const collectSwitches = () => {
+    const card = mount.children.find((c) => findEl(c, (el) => el.textContent === "隐蔽性与 StrongBox 策略"));
+    assert.ok(card, "stealth card should render");
+    const out = [];
+    const walk = (n) => {
+      if (!n) return;
+      if (String(n.className || "").includes("switch")) out.push(n);
+      for (const ch of n.children || []) walk(ch);
+    };
+    walk(card);
+    return out;
+  };
+  const sw1 = collectSwitches();
+  assert.equal(sw1.length, 2);
+  await clickEl(sw1[0]);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].strongBox.forceBroken, true);
+
+  const sw2 = collectSwitches();
+  await clickEl(sw2[1]);
+  assert.equal(saved.length, 2);
+  assert.equal(saved[1].stealth.timingModel, false);
 });

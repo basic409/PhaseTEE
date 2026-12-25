@@ -54,7 +54,7 @@ constexpr std::array<char, ANDROID_LOG_SILENT + 1> kLogChar = {
 // Tags we always keep, whatever the pid: the daemon, the TA and both native interceptors all log under
 // "TEESimulator"; "AndroidRuntime" carries Java crash reports. A native abort (priority FATAL) and the
 // crash buffer are kept regardless of tag.
-constexpr auto kKeepTags = std::array{"AndroidRuntime"sv, "TEESimulator"sv};
+constexpr auto kKeepTags = std::array{"AndroidRuntime"sv, "PhaseTEE"sv, "TEESimulator"sv};
 
 // One field separator the WebUI parse splits on. Neither a tag nor a log message contains it.
 constexpr char kSep = '\x01';

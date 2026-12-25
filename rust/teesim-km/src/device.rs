@@ -11,8 +11,18 @@ use kmr_ta::device::{
 };
 use kmr_wire::types::AttestationIdInfo;
 
-/// Fixed root key material.
-pub struct Keys;
+/// Root key material. `unique_id_hbk` is a device-specific secret (never the AOSP sample
+/// constant), while `root_kek` and `kak` keep their historical fixed values so key blobs
+/// minted by earlier builds remain decryptable across upgrades.
+pub struct Keys {
+    unique_id_hbk: Vec<u8>,
+}
+
+impl Keys {
+    pub fn new(unique_id_hbk: Vec<u8>) -> Self {
+        Self { unique_id_hbk }
+    }
+}
 
 impl RetrieveKeyMaterial for Keys {
     fn root_kek(&self, _context: &[u8]) -> Result<crypto::OpaqueOr<crypto::hmac::Key>, Error> {
@@ -22,7 +32,7 @@ impl RetrieveKeyMaterial for Keys {
         Ok(crypto::aes::Key::Aes256([0; 32]).into())
     }
     fn unique_id_hbk(&self, _ckdf: &dyn crypto::Ckdf) -> Result<crypto::hmac::Key, Error> {
-        crypto::hmac::Key::new_from(b"MustBeRandomBits")
+        crypto::hmac::Key::new_from(&self.unique_id_hbk)
     }
 }
 

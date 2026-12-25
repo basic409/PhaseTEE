@@ -385,11 +385,19 @@ export function createAppsView(mount, ctx) {
       );
       modeSel.value = p.mode === "generation" ? "generation" : "patch";
       const kbInput = h("input", { class: "input mono", value: p.keybox || "keybox.xml" });
+      const sbBroken = !!(config && config.strongBox && config.strongBox.forceBroken === true);
+      const sbKbInput = h("input", {
+        class: "input mono",
+        value: p.keyboxStrongBox || "",
+        placeholder: t("apps.keybox_strongbox_placeholder"),
+        disabled: sbBroken,
+      });
       const sheet = openSheet({
         title: t("apps.profile_settings"),
         body: h("div", {},
           h("div", { class: "field" }, h("label", { class: "field-label", text: t("apps.mode") }), modeSel),
           h("div", { class: "field" }, h("label", { class: "field-label", text: t("apps.keybox_label") }), kbInput),
+          h("div", { class: "field" }, h("label", { class: "field-label", text: t("apps.keybox_strongbox_label") }), sbKbInput),
         ),
         footer: [
           h("button", { class: "btn", type: "button", text: t("common.cancel"), onClick: () => sheet.close() }),
@@ -400,8 +408,10 @@ export function createAppsView(mount, ctx) {
             onClick: async () => {
               const previousMode = p.mode;
               const previousKeybox = p.keybox;
+              const previousSbKeybox = p.keyboxStrongBox;
               p.mode = modeSel.value;
               p.keybox = kbInput.value.trim() || "keybox.xml";
+              p.keyboxStrongBox = sbKbInput.value.trim();
               const saved = await ctx.saveConfig(config).catch((err) => ({
                 ok: false,
                 error: err && err.message ? err.message : String(err || "Save failed"),
@@ -409,6 +419,7 @@ export function createAppsView(mount, ctx) {
               if (!saved || !saved.ok) {
                 p.mode = previousMode;
                 p.keybox = previousKeybox;
+                p.keyboxStrongBox = previousSbKeybox;
                 toast(t("apps.save_failed", { error: saved?.error || "Save failed" }));
                 render();
                 return;

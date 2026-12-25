@@ -36,8 +36,8 @@ abstract class GitExecutor @Inject constructor(private val execOperations: ExecO
 val gitExecutor = objects.newInstance(GitExecutor::class.java)
 val gitCommitCount = gitExecutor.execute("git rev-list HEAD --count", rootDir).toInt()
 val gitCommitHash = gitExecutor.execute("git rev-parse --verify --short HEAD", rootDir)
-val verName = "1.0.5"
-val verCode = 105
+val verName = "1.1.0"
+val verCode = 110
 
 android {
     namespace = "org.matrix.teesim"

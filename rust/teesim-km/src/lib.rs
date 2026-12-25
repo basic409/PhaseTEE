@@ -21,7 +21,7 @@ pub mod ffi;
 mod ops;
 mod resign;
 
-use kmr_common::crypto;
+use kmr_common::crypto::{self, Sha256};
 use kmr_crypto_boring::{
     aes::BoringAes, aes_cmac::BoringAesCmac, des::BoringDes, ec::BoringEc, eq::BoringEq,
     hmac::BoringHmac, rng::BoringRng, rsa::BoringRsa, sha256::BoringSha256,
@@ -146,6 +146,9 @@ pub struct TaConfig<'a> {
     pub attest_version_strongbox: i32,
     /// Device-ID values to vouch for, or `None` to decline ID attestation.
     pub attestation_ids: Option<AttestationIdInfo>,
+    /// Per-device unique-ID hardware-bound key secret (32 bytes). Empty derives a
+    /// deterministic value from the boot key / keybox rather than the AOSP sample constant.
+    pub unique_id_hbk: Vec<u8>,
 }
 
 impl<'a> TaConfig<'a> {
@@ -167,6 +170,7 @@ impl<'a> TaConfig<'a> {
             attest_version_tee: 400,
             attest_version_strongbox: 400,
             attestation_ids: None,
+            unique_id_hbk: Vec::new(),
         }
     }
 }
@@ -179,23 +183,39 @@ impl Ta {
 
     /// Build a TA from a fully resolved profile configuration.
     pub fn new_ex(cfg: TaConfig) -> Result<Self, String> {
-        let sign_info = attest::CertSignInfo::new(cfg.keybox_xml)?;
-
         let security_level = match cfg.security_level {
             0 => SecurityLevel::Software,
             2 => SecurityLevel::Strongbox,
             _ => SecurityLevel::TrustedEnvironment,
         };
+        let sign_info = attest::CertSignInfo::new(
+            cfg.keybox_xml,
+            security_level == SecurityLevel::Strongbox,
+        )?;
+        let unique_id_hbk = if !cfg.unique_id_hbk.is_empty() {
+            cfg.unique_id_hbk.clone()
+        } else {
+            let mut seed = Vec::with_capacity(cfg.verified_boot_key.len() + cfg.keybox_xml.len() + 16);
+            seed.extend_from_slice(&cfg.verified_boot_key);
+            if seed.is_empty() {
+                seed.extend_from_slice(cfg.keybox_xml.as_bytes());
+            }
+            seed.extend_from_slice(b"km-uid-hbk-v1");
+            BoringSha256
+                .hash(&seed)
+                .map(|h| h.to_vec())
+                .map_err(|e| format!("derive unique_id_hbk: {e:?}"))?
+        };
         let hw_info = HardwareInfo {
             version_number: 1,
             security_level,
-            impl_name: "TEESimulator KeyMint",
-            author_name: "TEESimulator",
-            unique_id: "TEESimulator KeyMint TA",
+            impl_name: "KeyMint",
+            author_name: "Google",
+            unique_id: "KeyMint TA",
         };
         let rpc_info = RpcInfoV3 {
-            author_name: "TEESimulator",
-            unique_id: "TEESimulator KeyMint TA",
+            author_name: "Google",
+            unique_id: "KeyMint TA",
             fused: false,
             supported_num_of_keys_in_csr: MINIMUM_SUPPORTED_KEYS_IN_CSR,
         };
@@ -208,7 +228,7 @@ impl Ta {
             .map(|ids| Box::new(device::AttestIds(ids)) as Box<dyn RetrieveAttestationIds>);
 
         let dev = Implementation {
-            keys: Box::new(device::Keys),
+            keys: Box::new(device::Keys::new(unique_id_hbk)),
             sign_info: Some(Box::new(sign_info.clone())),
             attest_ids,
             // Rollback-resistant keys are declined (no secure-deletion store).

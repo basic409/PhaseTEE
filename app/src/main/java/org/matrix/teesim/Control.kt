@@ -325,7 +325,7 @@ object Control {
      * request times out, or the lib reports failure. Called from [onCommitted] on [commitExecutor];
      * the reader thread delivers the reply, so this must not run on that thread.
      */
-    fun resign(profileId: String, leaf: ByteArray): List<ByteArray>? {
+    fun resign(profileId: String, securityLevel: Int, leaf: ByteArray): List<ByteArray>? {
         val out =
             activeOut
                 ?: run {
@@ -339,6 +339,7 @@ object Control {
             JSONObject()
                 .put("type", "resign")
                 .put("profile", profileId)
+                .put("securityLevel", securityLevel)
                 .put("leafB64", Base64.getEncoder().encodeToString(leaf))
         SystemLogger.info("Control: resign request (profile=$profileId, leaf=${leaf.size} bytes)")
         try {

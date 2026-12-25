@@ -176,6 +176,7 @@ TaPtr g_default_ta;  // serves ops on our blobs; any profile's TA decrypts them
 std::vector<Profile> g_staging;
 std::vector<uint8_t> g_stage_vb_key;
 std::vector<uint8_t> g_stage_vb_hash;
+std::vector<uint8_t> g_stage_unique_id_hbk;
 bool g_stage_locked = true;
 int32_t g_stage_vb_state = 0;
 int32_t g_stage_attest_version_tee = 400;
@@ -960,13 +961,27 @@ extern "C" void teesim_cfg_begin(const TsBootInfo* boot) {
                         boot->verified_boot_key + boot->verified_boot_key_len);
   g_stage_vb_hash.assign(boot->verified_boot_hash,
                          boot->verified_boot_hash + boot->verified_boot_hash_len);
+  if (boot->unique_id_hbk && boot->unique_id_hbk_len > 0) {
+    g_stage_unique_id_hbk.assign(boot->unique_id_hbk, boot->unique_id_hbk + boot->unique_id_hbk_len);
+  } else {
+    g_stage_unique_id_hbk.clear();
+  }
   g_stage_locked = boot->device_locked;
   g_stage_vb_state = boot->verified_boot_state;
   g_stage_attest_version_tee = boot->attest_version_tee;
   g_stage_attest_version_strongbox = boot->attest_version_strongbox;
+  if (boot->strongbox_force_broken) {
+    LOGW("teesim_cfg_begin: StrongBox is forced broken, but the legacy keystore path cannot see "
+         "the level a request asked for; ignoring it");
+  }
 }
 
 extern "C" bool teesim_cfg_add_profile(const TsProfile* p) {
+  if (p->keybox_strongbox && p->keybox_strongbox_len > 0) {
+    LOGW("teesim_cfg_add_profile: profile %s names a StrongBox keybox; the legacy keystore path "
+         "has one TA per profile and cannot see the requested level, so it is ignored",
+         p->id ? p->id : "?");
+  }
   // The root of trust this profile attests: its own when it carries one (a spoofed hash, or the one
   // its keybox states), else the device-wide hash every other profile shares.
   const uint8_t* vb_hash =
@@ -979,7 +994,9 @@ extern "C" bool teesim_cfg_add_profile(const TsProfile* p) {
                              p->os_patchlevel, p->vendor_patchlevel, p->boot_patchlevel,
                              g_stage_vb_key.data(), g_stage_vb_key.size(), vb_hash, vb_hash_len,
                              g_stage_locked, g_stage_vb_state, g_stage_attest_version_tee,
-                             g_stage_attest_version_strongbox, p->ids);
+                             g_stage_attest_version_strongbox, p->ids,
+                             g_stage_unique_id_hbk.empty() ? nullptr : g_stage_unique_id_hbk.data(),
+                             g_stage_unique_id_hbk.size());
   if (!ta) {
     LOGE("teesim_cfg_add_profile: profile %s failed to build (bad keybox?)", p->id ? p->id : "?");
     return false;
@@ -1011,8 +1028,9 @@ extern "C" int teesim_cfg_commit(uint64_t /*epoch*/, char* /*err*/, size_t /*err
 }
 
 // The legacy keystore interceptor has no patch mode, so it re-signs nothing.
-extern "C" bool teesim_cfg_resign(const char* /*profile_id*/, const uint8_t* /*leaf*/,
-                                  size_t /*leaf_len*/, TsCertSink /*sink*/, void* /*ctx*/) {
+extern "C" bool teesim_cfg_resign(const char* /*profile_id*/, int32_t /*security_level*/,
+                                  const uint8_t* /*leaf*/, size_t /*leaf_len*/, TsCertSink /*sink*/,
+                                  void* /*ctx*/) {
   return false;
 }
 

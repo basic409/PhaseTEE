@@ -30,6 +30,16 @@ export function validateProfile(name, profile) {
       }
       continue;
     }
+    if (f.key === "keyboxStrongBox") {
+      if (value !== undefined && value !== "") {
+        if (typeof value !== "string" || !KEYBOX_RE.test(value)) {
+          errors.push({ field: f.key, msg: `Invalid StrongBox keybox: ${value}` });
+        } else if (value === profile.keybox) {
+          errors.push({ field: f.key, msg: "StrongBox keybox must differ from the primary keybox." });
+        }
+      }
+      continue;
+    }
     if (f.type === "toggle") continue;
     if (f.re && value !== undefined && value !== "" && !f.re.test(value)) {
       errors.push({ field: f.key, msg: `Invalid ${f.label.toLowerCase()}: ${value}` });
@@ -52,6 +62,12 @@ export function validateConfig(config) {
   }
   if (config.version !== VERSION) {
     errors.push({ profile: null, field: null, msg: `Unsupported version (expected ${VERSION}).` });
+  }
+  if (config.strongBox !== undefined && (!config.strongBox || typeof config.strongBox !== "object" || Array.isArray(config.strongBox))) {
+    errors.push({ profile: null, field: "strongBox", msg: "strongBox must be an object." });
+  }
+  if (config.stealth !== undefined && (!config.stealth || typeof config.stealth !== "object" || Array.isArray(config.stealth))) {
+    errors.push({ profile: null, field: "stealth", msg: "stealth must be an object." });
   }
   const profiles = config.profiles;
   if (!profiles || typeof profiles !== "object" || Array.isArray(profiles)) {

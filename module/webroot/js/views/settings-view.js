@@ -5,7 +5,7 @@ import * as keyboxIO from "../data/keybox-io.js";
 import * as overridesIO from "../data/overrides-io.js";
 import { readRkpProps, deleteRkpProp, restoreRkpProp, setRkpProp } from "../data/rkp-io.js";
 import { keyAdmin } from "../data/keyadmin.js";
-import { emptyProfile } from "../domain/schema.js";
+import { emptyProfile, strongBoxOf, stealthOf } from "../domain/schema.js";
 
 export function createSettingsView(mount, ctx) {
   let config = null;
@@ -279,10 +279,40 @@ export function createSettingsView(mount, ctx) {
       }),
     );
 
+    // 2.5 Stealth & StrongBox policy
+    const sbPolicy = strongBoxOf(config);
+    const stPolicy = stealthOf(config);
+    const stealthCard = config ? h("section", { class: "card" },
+      h("div", { class: "section-title", text: t("settings.stealth_title") }),
+      h("div", { class: "section-sub", text: t("settings.stealth_sub") }),
+      h("div", { class: "setting-row" },
+        h("div", { class: "setting-main" },
+          h("div", { class: "setting-title", text: t("settings.strongbox_broken") }),
+          h("div", { class: "setting-desc", text: t("settings.strongbox_broken_desc") }),
+        ),
+        toggleSwitch(sbPolicy.forceBroken, async (v) => {
+          const previous = cloneConfig();
+          config.strongBox = { ...(config.strongBox && typeof config.strongBox === "object" && !Array.isArray(config.strongBox) ? config.strongBox : {}), forceBroken: v };
+          await commitConfig(previous);
+        }),
+      ),
+      h("div", { class: "setting-row" },
+        h("div", { class: "setting-main" },
+          h("div", { class: "setting-title", text: t("settings.timing_model") }),
+          h("div", { class: "setting-desc", text: t("settings.timing_model_desc") }),
+        ),
+        toggleSwitch(stPolicy.timingModel, async (v) => {
+          const previous = cloneConfig();
+          config.stealth = { ...(config.stealth && typeof config.stealth === "object" && !Array.isArray(config.stealth) ? config.stealth : {}), timingModel: v };
+          await commitConfig(previous);
+        }),
+      ),
+    ) : null;
+
     // 3. Advanced config (collapsible)
     const advFields = {};
-    const makeField = (key, label, val, mono = false) => {
-      const input = h("input", { class: "input" + (mono ? " mono" : ""), value: val ?? "" });
+    const makeField = (key, label, val, mono = false, extra = {}) => {
+      const input = h("input", { class: "input" + (mono ? " mono" : ""), value: val ?? "", ...extra });
       advFields[key] = input;
       return h("div", { class: "field" }, h("label", { class: "field-label", text: label }), input);
     };
@@ -295,6 +325,10 @@ export function createSettingsView(mount, ctx) {
         h("span", { class: "adv-chevron", "aria-hidden": "true", text: "›" }),
       ),
       p ? h("div", { style: "margin-top:12px" },
+        makeField("keyboxStrongBox", t("settings.keybox_strongbox"), p.keyboxStrongBox ?? "", true, {
+          placeholder: t("settings.keybox_strongbox_placeholder"),
+          disabled: sbPolicy.forceBroken,
+        }),
         makeField("patchSystem", t("settings.patch_system"), p.patchLevel?.system ?? "system_property", true),
         makeField("patchVendor", t("settings.patch_vendor"), p.patchLevel?.vendor ?? "system_property", true),
         makeField("patchBoot", t("settings.patch_boot"), p.patchLevel?.boot ?? "system_property", true),
@@ -312,6 +346,7 @@ export function createSettingsView(mount, ctx) {
           text: t("settings.overrides_save"),
           onClick: async () => {
             const previous = cloneConfig();
+            p.keyboxStrongBox = advFields.keyboxStrongBox.value.trim();
             p.patchLevel = {
               system: advFields.patchSystem.value.trim(),
               vendor: advFields.patchVendor.value.trim(),
@@ -386,6 +421,7 @@ export function createSettingsView(mount, ctx) {
       ),
       kbCard,
       rkpCard,
+      stealthCard,
       advCard,
       logsCard,
       appearanceCard,

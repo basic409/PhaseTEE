@@ -282,6 +282,18 @@ object Scope {
             }
         }
 
+        // Fold in isolated services (appId 90000..99999), SDK sandbox / app zygote (20000..29999)
+        // child processes whose cmdline starts with a target package (learned from OhMyKeymint #7ef41b0).
+        val isolated = discoverIsolatedUids(packageNames, packageUsers)
+        var isolatedAdded = 0
+        for ((u, pkg) in isolated) {
+            if (uids.add(u)) isolatedAdded++
+            if (!uidPackages.containsKey(u)) uidPackages[u] = pkg
+        }
+        if (isolatedAdded > 0 && !quiet) {
+            log.info("Scope[$id]: isolated/sandbox discovery added $isolatedAdded child uid(s)")
+        }
+
         val lowUids = uids.filter { isPrivilegedUid(it) }.toSet()
         if (!quiet)
             for (u in lowUids) log.warning(
@@ -520,6 +532,51 @@ object Scope {
         writeBaseline(f, seeded)
         baselineCache = seeded
         return seeded
+    }
+
+    /**
+     * Scan running processes for isolated services, app zygote children, or SDK sandbox processes
+     * belonging to one of the target `(package, userId)` pairs. Best-effort: unreadable /proc entries
+     * are skipped. Returns `uid -> host package`.
+     */
+    fun discoverIsolatedUids(
+        targetPackages: List<String>,
+        targetUsers: List<Int>,
+    ): Map<Int, String> {
+        if (targetPackages.isEmpty()) return emptyMap()
+        val wanted = HashSet<Pair<String, Int>>()
+        for (i in targetPackages.indices) {
+            val u = targetUsers.getOrNull(i) ?: 0
+            wanted.add(targetPackages[i] to u)
+        }
+        val out = HashMap<Int, String>()
+        val procDir = File("/proc")
+        val dirs = procDir.listFiles { f -> f.isDirectory && f.name.all { it.isDigit() } } ?: return out
+        for (dir in dirs) {
+            try {
+                val statusFile = File(dir, "status")
+                var realUid = -1
+                statusFile.forEachLine { line ->
+                    if (realUid < 0 && line.startsWith("Uid:")) {
+                        realUid = line.removePrefix("Uid:").trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull() ?: -1
+                    }
+                }
+                if (realUid < 0) continue
+                val appId = realUid % Packages.PER_USER_RANGE
+                if (!(appId in 90000..99999 || appId in 20000..29999)) continue
+                val userId = realUid / Packages.PER_USER_RANGE
+                val cmdBytes = File(dir, "cmdline").readBytes()
+                if (cmdBytes.isEmpty()) continue
+                val nul = cmdBytes.indexOf(0.toByte()).let { if (it < 0) cmdBytes.size else it }
+                val arg0 = String(cmdBytes, 0, nul).trim()
+                if (arg0.isEmpty()) continue
+                val hostPkg = arg0.substringBefore(':')
+                if (wanted.contains(hostPkg to userId)) {
+                    out[realUid] = hostPkg
+                }
+            } catch (_: Throwable) {}
+        }
+        return out
     }
 
     /**

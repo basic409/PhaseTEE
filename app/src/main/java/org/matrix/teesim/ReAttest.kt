@@ -97,7 +97,7 @@ object ReAttest {
         for (key in keys) {
             val profileId = uidToProfile[key.uid] ?: continue
             val chain =
-                Control.resign(profileId, key.leaf)
+                Control.resign(profileId, key.securityLevel, key.leaf)
                     ?: run {
                         SystemLogger.warning(
                             "ReAttest: key id=${key.id} uid=${key.uid} — resign failed; skipping"

@@ -7,6 +7,9 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import org.bouncycastle.asn1.ASN1Enumerated
+import org.bouncycastle.asn1.ASN1OctetString
+import org.bouncycastle.asn1.ASN1Sequence
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
 import org.json.JSONArray
@@ -109,13 +112,13 @@ object KeystoreDb {
      * false, or when [targets] is empty — never throws.
      */
     @Synchronized
-    fun listKeys(targets: Map<Int, String>): List<JSONObject> {
+    fun listKeys(targets: Map<Int, String>): List<JSONObject>? {
         if (!available() || targets.isEmpty()) return emptyList()
 
         val src = File(KEYSTORE2_DB)
         if (!src.isFile) {
             SystemLogger.warning("KeystoreDb: $KEYSTORE2_DB not present")
-            return emptyList()
+            return null
         }
 
         var db: SQLiteDatabase? = null
@@ -126,7 +129,7 @@ object KeystoreDb {
             query(db, targets)
         } catch (e: Throwable) {
             SystemLogger.warning("KeystoreDb.listKeys: failed", e)
-            emptyList()
+            null
         } finally {
             try {
                 db?.close()
@@ -140,7 +143,21 @@ object KeystoreDb {
     /**
      * One pre-existing key to re-attest: its owning app uid, keyentry id, and leaf certificate DER.
      */
-    data class AttestedKey(val uid: Int, val id: Long, val leaf: ByteArray)
+    data class AttestedKey(
+        val uid: Int,
+        val id: Long,
+        val leaf: ByteArray,
+        val securityLevel: Int,
+    )
+
+    private fun attestationLevel(leaf: X509Certificate): Int =
+        try {
+            val raw = leaf.getExtensionValue(ATTEST_EXT_OID)
+            val kd = ASN1Sequence.getInstance(ASN1OctetString.getInstance(raw).octets)
+            ASN1Enumerated.getInstance(kd.getObjectAt(1)).value.toInt()
+        } catch (e: Throwable) {
+            Const.SECLEVEL_TEE
+        }
 
     /**
      * Every stored key of the given app [uids] that carries a hardware attestation leaf and is NOT
@@ -212,7 +229,7 @@ object KeystoreDb {
                     skippedRooted++
                     continue
                 }
-                out.add(AttestedKey(uid, id, leaf.encoded))
+                out.add(AttestedKey(uid, id, leaf.encoded, attestationLevel(leaf)))
             }
             SystemLogger.info(
                 "KeystoreDb.attestedKeys: ${idToUid.size} non-marker candidate(s) across ${uids.size} uid(s) -> " +
@@ -627,12 +644,10 @@ object KeystoreDb {
         }
     }
 
-    private fun query(db: SQLiteDatabase, targets: Map<Int, String>): List<JSONObject> {
+    private fun query(db: SQLiteDatabase, targets: Map<Int, String>): List<JSONObject>? {
         if (!tableExists(db, "blobentry")) {
-            // Without blobentry we cannot tell our keys from anyone else's, and listing every app
-            // key is exactly what we must not do — so surface nothing.
             SystemLogger.warning("KeystoreDb: no blobentry table; cannot identify our keys")
-            return emptyList()
+            return null
         }
 
         val hasMeta = tableExists(db, "keymetadata")

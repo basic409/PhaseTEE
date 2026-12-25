@@ -27,6 +27,42 @@ object Resolver {
     private val b64 = Base64.getEncoder()
     private val epochSeq = AtomicLong(System.currentTimeMillis())
 
+    /**
+     * Per-device 32-byte `uniqueIdHbk` seed persisted in [Const.taSecretsFile] (0600, atomic write).
+     * Generated once with SecureRandom and reused across reboots and profiles so keys carrying
+     * INCLUDE_UNIQUE_ID remain stable without ever using the public AOSP sample constant.
+     */
+    @Synchronized
+    fun loadOrCreateUniqueIdHbk(): ByteArray {
+        try {
+            if (Const.taSecretsFile.isFile) {
+                val hex = org.json.JSONObject(Const.taSecretsFile.readText())
+                    .optString("uniqueIdHbk", "")
+                if (hex.length == 64 && hex.all { it.isDigit() || it in 'a'..'f' }) {
+                    return ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
+                }
+            }
+        } catch (e: Exception) {
+            SystemLogger.warning("Resolver: failed reading ta_secrets.json; regenerating: ${e.message}")
+        }
+        val bytes = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val hex = bytes.joinToString("") { "%02x".format(it) }
+        try {
+            Const.taSecretsFile.parentFile?.mkdirs()
+            val tmp = File(Const.DATA_DIR, "${Const.taSecretsFile.name}.tmp")
+            tmp.writeText(org.json.JSONObject().put("uniqueIdHbk", hex).toString())
+            runCatching { android.system.Os.chmod(tmp.absolutePath, 384) } // 0600
+            if (!tmp.renameTo(Const.taSecretsFile)) {
+                tmp.copyTo(Const.taSecretsFile, overwrite = true)
+                tmp.delete()
+            }
+            runCatching { android.system.Os.chmod(Const.taSecretsFile.absolutePath, 384) } // 0600
+        } catch (e: Exception) {
+            SystemLogger.warning("Resolver: failed persisting ta_secrets.json: ${e.message}")
+        }
+        return bytes
+    }
+
     /** Build the next config push, or throw if a keybox can't be read. */
     fun resolve(config: ConfigStore.Config, harvest: Harvester.Record): JSONObject {
         val msg = JSONObject()
@@ -64,6 +100,9 @@ object Resolver {
                 // (probed at harvest). It gates patch mode at the StrongBox level: when false, keys
                 // requested at StrongBox fall back to generation even in a patch profile.
                 put("strongBoxAvailable", harvest.strongBoxAvailable)
+                put("strongBoxForceBroken", config.strongBoxForceBroken)
+                put("timingModel", config.timingModel)
+                put("uniqueIdHbk", b64.encodeToString(loadOrCreateUniqueIdHbk()))
                 // The attestationVersion each level reports: the harvested value on a device that
                 // attested in hardware, a synthesized OS-appropriate one with no working hardware,
                 // or the user's override — all captured by effectiveInt over the synthesized
@@ -154,6 +193,12 @@ object Resolver {
 
         val keyboxBytes = File(Const.DATA_DIR, p.keybox).readBytes()
         o.put("keyboxB64", b64.encodeToString(keyboxBytes))
+        if (p.keyboxStrongBox.isNotBlank()) {
+            val sbFile = File(Const.DATA_DIR, p.keyboxStrongBox)
+            if (sbFile.isFile) {
+                o.put("keyboxStrongBoxB64", b64.encodeToString(sbFile.readBytes()))
+            }
+        }
 
         // Operation mode: "patch" re-signs the real hardware attestation, "generation" mints the
         // whole key in our TA. The router still forces generation for a level whose hardware is

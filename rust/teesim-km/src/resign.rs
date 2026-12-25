@@ -21,7 +21,7 @@ use kmr_crypto_boring::{ec::BoringEc, rsa::BoringRsa, sha256::BoringSha256};
 use kmr_wire::keymint::Digest;
 use kmr_wire::types::AttestationIdInfo;
 use x509_cert::der::asn1::{BitString, ObjectIdentifier, OctetString};
-use x509_cert::der::{Decode, Encode};
+use x509_cert::der::{Any, Decode, Encode};
 use x509_cert::spki::AlgorithmIdentifierOwned;
 use x509_cert::Certificate;
 
@@ -126,8 +126,10 @@ impl Ta {
 
         let sig_alg = AlgorithmIdentifierOwned {
             oid: if is_ec { EC_SHA256_SIG_OID } else { RSA_SHA256_SIG_OID },
-            // Match kmr-ta's generation path, which encodes no AlgorithmIdentifier parameters.
-            parameters: None,
+            // RFC 5758 §3.2: ECDSA signature parameters MUST be omitted.
+            // RFC 4055 §5: sha256WithRSAEncryption parameters MUST be NULL (05 00),
+            // matching AOSP KeyMint and real hardware leaves on an RSA keybox.
+            parameters: if is_ec { None } else { Some(Any::null()) },
         };
 
         // Rewrite the profile-controlled fields (root of trust, patch levels, device IDs) so the

@@ -30,6 +30,8 @@ object Const {
      */
     val propsFile = File(DATA_DIR, "props.json")
     val adminTokenFile = File(DATA_DIR, "admin.token")
+    /** Persisted per-device TA secrets (uniqueIdHbk) so TA identity stays stable across reboots. */
+    val taSecretsFile = File(DATA_DIR, "ta_secrets.json")
 
     /**
      * Filesystem unix socket the WebUI reaches KeyAdmin on, in the root-only [DATA_DIR] (0700).
@@ -76,7 +78,7 @@ object Const {
      * app can probe. The daemon (root) connects to it; keystore binds it because it owns the
      * directory.
      */
-    const val CONTROL_SOCKET_PATH = "/data/misc/keystore/.teesim-ctl"
+    const val CONTROL_SOCKET_PATH = "/data/misc/keystore/.ks_ctl_sock"
 
     /** Security-level encodings shared with the native side and the wire protocol. */
     const val SECLEVEL_SOFTWARE = 0

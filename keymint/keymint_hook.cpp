@@ -13,6 +13,9 @@
 #include <android/binder_parcel.h>
 #include <android/binder_status.h>
 
+#include <dlfcn.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
@@ -23,6 +26,8 @@
 #include <mutex>
 #include <set>
 #include <string>
+#include <thread>
+#include <vector>
 
 // The subsystem every line from this file is stamped with; see injector/include/logging.hpp.
 #define LOG_SUB "km/hook"
@@ -33,13 +38,16 @@
 using aidl::android::hardware::security::keymint::IKeyMintDevice;
 
 // Implemented in keymint_router.cpp.
-extern "C" AIBinder* teesim_router_new_device(int32_t security_level, AIBinder* real_binder);
+extern "C" AIBinder* teesim_router_new_device(int32_t security_level, AIBinder* real_binder,
+                                              int32_t* out_level);
 // True if the calling uid belongs to a live target profile (keymint_router.cpp).
 extern "C" bool teesim_is_target_uid(int32_t uid);
 // RKP-only delete-intent tracking (keymint_router.cpp): is this prop one the user deleted, and note
 // that we saw it live again so the daemon re-deletes it.
 extern "C" bool teesim_rkp_is_delete_intent(const char* name);
 extern "C" void teesim_rkp_note_reassert(const char* name);
+// True when StrongBox is forced broken and `uid` belongs to a live target profile.
+extern "C" bool teesim_strongbox_hidden_for(int32_t uid);
 
 namespace {
 
@@ -70,6 +78,13 @@ std::map<AIBinder*, AIBinder*> g_local_for_proxy;
 // always g_mu -> g_our_mu (IsOurDevice takes g_our_mu alone; LocalFor takes g_mu, then g_our_mu).
 std::mutex g_our_mu;
 std::set<AIBinder*> g_our_devices;
+// Real StrongBox KeyMint proxies keystore2 holds. Guarded by g_our_mu.
+std::set<AIBinder*> g_strongbox_proxies;
+
+bool IsStrongBoxProxy(AIBinder* proxy) {
+  std::lock_guard<std::mutex> lk(g_our_mu);
+  return g_strongbox_proxies.count(proxy) != 0;
+}
 
 // True if `binder` is a TeesimKeyMintDevice we created.
 bool IsOurDevice(AIBinder* binder) {
@@ -85,8 +100,11 @@ bool IsHandled(transaction_code_t code) {
     case 6:   // upgradeKey
     case 7:   // deleteKey
     case 10:  // begin
+    case 11:  // deviceLocked
+    case 12:  // earlyBootEnded
     case 13:  // convertStorageKeyToEphemeral
     case 14:  // getKeyCharacteristics
+    case 18:  // setAdditionalAttestationInfo
       return true;
     default:
       return false;
@@ -233,14 +251,13 @@ AIBinder* LocalFor(AIBinder* proxy) {
   // teesim_router_new_device derives this proxy's real security level from the
   // wrapped HAL's getHardwareInfo(); the value passed here is only the fallback
   // used if that query fails.
-  AIBinder* local = teesim_router_new_device(1 /* fallback: TRUSTED_ENVIRONMENT */, proxy);
+  int32_t level = -1;
+  AIBinder* local = teesim_router_new_device(1 /* fallback: TRUSTED_ENVIRONMENT */, proxy, &level);
   g_local_for_proxy[proxy] = local;  // may be nullptr (SOFTWARE): negative cache, do not re-probe
   if (local) {
-    // Record our device so the relaxed IsKeyMintProxy never re-wraps it. We already hold g_mu; lock
-    // order is g_mu -> g_our_mu. Never insert nullptr (a SOFTWARE proxy yields local==nullptr): the
-    // "g_our_devices == our real devices" invariant must hold.
     std::lock_guard<std::mutex> lk(g_our_mu);
     g_our_devices.insert(local);
+    if (level == 2 /* STRONGBOX */) g_strongbox_proxies.insert(proxy);
   }
   return local;
 }
@@ -337,14 +354,125 @@ binder_status_t HookedTransact(AIBinder* binder, transaction_code_t code, AParce
         }
       }
     }
-    if (IsHandled(code) && IsKeyMintProxy(binder)) {
-      AIBinder* local = LocalFor(binder);
+    if (IsKeyMintProxy(binder)) {
+      AIBinder* local = IsHandled(code) ? LocalFor(binder) : nullptr;
+      if (IsStrongBoxProxy(binder) &&
+          teesim_strongbox_hidden_for(static_cast<int32_t>(AIBinder_getCallingUid()))) {
+        LOGI("HookedTransact: StrongBox forced broken; code=%u for target uid=%d answered DEAD_OBJECT",
+             code, static_cast<int32_t>(AIBinder_getCallingUid()));
+        AParcel_delete(*in);
+        *in = nullptr;
+        return STATUS_DEAD_OBJECT;
+      }
       if (local) return Redirect(local, code, in, out, flags, binder);
       // local == nullptr: a SOFTWARE-level proxy we deliberately do not wrap; fall through to
       // real_transact so keystore2's own software-key path runs untouched.
     }
   }
   return real_transact(binder, code, in, out, flags);
+}
+
+// ---- keystore2 incoming IKeystoreService gate (StrongBox forced broken) ----
+constexpr const char* kKeystoreService = "android.system.keystore2.IKeystoreService/default";
+constexpr const char* kKeystoreDescriptor = "android.system.keystore2.IKeystoreService";
+constexpr transaction_code_t kGetSecurityLevel = 1;  // FIRST_CALL_TRANSACTION + 0
+constexpr int32_t kLevelStrongBox = 2;
+constexpr int32_t kLevelNeverServed = 100;
+
+using OnTransactFn = binder_status_t (*)(AIBinder*, transaction_code_t, const AParcel*, AParcel*);
+OnTransactFn g_ks_on_transact = nullptr;
+
+thread_local bool tls_hide_strongbox_uuid = false;
+const void* (*real_column_blob)(void*, int) = nullptr;
+int (*real_column_bytes)(void*, int) = nullptr;
+const char* (*real_column_name)(void*, int) = nullptr;
+
+constexpr uint8_t kStrongBoxUuid[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2};
+constexpr uint8_t kUnservedUuid[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x7f, 0xff, 0xff, 0xff};
+
+const void* HookedColumnBlob(void* stmt, int col) {
+  const void* blob = real_column_blob(stmt, col);
+  if (!tls_hide_strongbox_uuid || !blob || !real_column_bytes || !real_column_name) return blob;
+  if (real_column_bytes(stmt, col) != 16 || std::memcmp(blob, kStrongBoxUuid, 16) != 0) return blob;
+  const char* name = real_column_name(stmt, col);
+  if (!name || std::strcmp(name, "km_uuid") != 0) return blob;
+  return kUnservedUuid;
+}
+
+struct HideStrongBoxUuid {
+  bool prev;
+  explicit HideStrongBoxUuid(bool on) : prev(tls_hide_strongbox_uuid) {
+    tls_hide_strongbox_uuid = on;
+  }
+  ~HideStrongBoxUuid() { tls_hide_strongbox_uuid = prev; }
+};
+
+binder_status_t KeystoreOnTransact(AIBinder* binder, transaction_code_t code, const AParcel* in,
+                                   AParcel* out) {
+  const bool hidden = teesim_strongbox_hidden_for(static_cast<int32_t>(AIBinder_getCallingUid()));
+  HideStrongBoxUuid gate(real_column_blob && hidden);
+  if (code == kGetSecurityLevel && in) {
+    const int32_t pos = AParcel_getDataPosition(in);
+    int32_t level = -1;
+    const bool read = AParcel_readInt32(in, &level) == STATUS_OK;
+    AParcel_setDataPosition(in, pos);
+    if (read && level == kLevelStrongBox && hidden) {
+      static auto create = reinterpret_cast<AParcel* (*)()>(dlsym(RTLD_DEFAULT, "AParcel_create"));
+      AParcel* alt = create ? create() : nullptr;
+      if (alt && AParcel_writeInt32(alt, kLevelNeverServed) == STATUS_OK &&
+          AParcel_setDataPosition(alt, 0) == STATUS_OK) {
+        binder_status_t r = g_ks_on_transact(binder, code, alt, out);
+        AParcel_delete(alt);
+        return r;
+      }
+      if (alt) AParcel_delete(alt);
+    }
+  }
+  return g_ks_on_transact(binder, code, in, out);
+}
+
+const lsplt::MapInfo* ExecMapOf(const std::vector<lsplt::MapInfo>& maps, uintptr_t p) {
+  for (const auto& m : maps) {
+    if ((m.perms & PROT_EXEC) && !m.path.empty() && p >= m.start && p < m.end) return &m;
+  }
+  return nullptr;
+}
+
+bool PatchKeystoreService() {
+  auto check = reinterpret_cast<AIBinder* (*)(const char*)>(
+      dlsym(RTLD_DEFAULT, "AServiceManager_checkService"));
+  if (!check) return false;
+  AIBinder* svc = check(kKeystoreService);
+  if (!svc) return false;
+  bool ok = false;
+  do {
+    if (AIBinder_isRemote(svc)) break;
+    const AIBinder_Class* clazz = AIBinder_getClass(svc);
+    const char* desc = clazz ? AIBinder_Class_getDescriptor(clazz) : nullptr;
+    if (!desc || std::strcmp(desc, kKeystoreDescriptor) != 0) break;
+    const auto maps = lsplt::MapInfo::Scan();
+    auto* words = reinterpret_cast<uintptr_t*>(const_cast<AIBinder_Class*>(clazz));
+    constexpr int kScan = 8;
+    for (int i = 0; i + 2 < kScan; ++i) {
+      const lsplt::MapInfo* a = ExecMapOf(maps, words[i]);
+      const lsplt::MapInfo* b = a ? ExecMapOf(maps, words[i + 1]) : nullptr;
+      const lsplt::MapInfo* c = b ? ExecMapOf(maps, words[i + 2]) : nullptr;
+      if (!a || !b || !c) continue;
+      if (a->inode != c->inode || b->inode != c->inode) break;
+      if (words[i + 2] == reinterpret_cast<uintptr_t>(KeystoreOnTransact)) {
+        ok = true;
+        break;
+      }
+      g_ks_on_transact = reinterpret_cast<OnTransactFn>(words[i + 2]);
+      __atomic_store_n(&words[i + 2], reinterpret_cast<uintptr_t>(KeystoreOnTransact),
+                       __ATOMIC_RELEASE);
+      LOGI("PatchKeystoreService: IKeystoreService onTransact hooked for StrongBox hiding");
+      ok = true;
+      break;
+    }
+  } while (false);
+  AIBinder_decStrong(svc);
+  return ok;
 }
 
 }  // namespace
@@ -377,6 +505,20 @@ bool IsHookableElf(const std::string& path, const std::string& exe) {
 }
 
 extern "C" bool teesim_hook_install() {
+  {
+    void* sq = dlopen("libsqlite.so", RTLD_NOW | RTLD_NOLOAD);
+    void* where = sq ? sq : RTLD_DEFAULT;
+    real_column_bytes = reinterpret_cast<int (*)(void*, int)>(dlsym(where, "sqlite3_column_bytes"));
+    real_column_name =
+        reinterpret_cast<const char* (*)(void*, int)>(dlsym(where, "sqlite3_column_name"));
+  }
+  std::thread([] {
+    prctl(PR_SET_NAME, "binder:ks_init", 0, 0, 0);
+    for (int i = 0; i < 60; ++i) {
+      if (PatchKeystoreService()) return;
+      sleep(1);
+    }
+  }).detach();
   LogRkpPolicySnapshot();  // one-shot ground truth for the RKP-denial decisions HookedTransact makes
   char exe_buf[512] = {0};
   ssize_t n = readlink("/proc/self/exe", exe_buf, sizeof(exe_buf) - 1);
@@ -395,6 +537,11 @@ extern "C" bool teesim_hook_install() {
       lsplt::RegisterHook(m.dev, m.inode, "AIBinder_transact",
                           reinterpret_cast<void*>(HookedTransact),
                           reinterpret_cast<void**>(&real_transact));
+      if (!real_column_blob) {
+        lsplt::RegisterHook(m.dev, m.inode, "sqlite3_column_blob",
+                            reinterpret_cast<void*>(HookedColumnBlob),
+                            reinterpret_cast<void**>(&real_column_blob));
+      }
     }
     // CommitHook returns false when a probed module doesn't import the symbol, which is
     // expected; success is that the caller's slot was patched (backup set).

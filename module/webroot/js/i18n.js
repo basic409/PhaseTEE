@@ -1,4 +1,4 @@
-// PhaseTEE v1.0.5 — Natural Chinese & English dictionary.
+// PhaseTEE v1.1.0 — Natural Chinese & English dictionary.
 const STORAGE_KEY = "teesim_lang";
 
 export const MESSAGES = {
@@ -71,6 +71,8 @@ export const MESSAGES = {
     "apps.mode_patch": "Patch（修补）",
     "apps.mode_generation": "Generation（生成）",
     "apps.keybox_label": "使用的 Keybox",
+    "apps.keybox_strongbox_label": "StrongBox 专用 Keybox（可选）",
+    "apps.keybox_strongbox_placeholder": "留空共享主 Keybox，如 strongbox.xml",
     "settings.title": "设置",
     "settings.sub": "Keybox、密钥、RKP 与高级选项",
     "settings.keybox_title": "Keybox 管理",
@@ -120,6 +122,14 @@ export const MESSAGES = {
     "settings.rkp_restore": "恢复属性",
     "settings.rkp_deleted": "已删除",
     "settings.rkp_active": "生效中",
+    "settings.stealth_title": "隐蔽性与 StrongBox 策略",
+    "settings.stealth_sub": "防止 TEE/StrongBox 同签暴露与软 TA 耗时侧信道",
+    "settings.strongbox_broken": "屏蔽目标应用的 StrongBox",
+    "settings.strongbox_broken_desc": "对目标应用返回原生 HARDWARE_TYPE_UNAVAILABLE 使其回退 TEE（无独立 StrongBox Keybox 时推荐）",
+    "settings.timing_model": "安全世界耗时模拟",
+    "settings.timing_model_desc": "为软件 TA 操作补齐真实硬件延迟区间，消除亚毫秒特征",
+    "settings.keybox_strongbox": "StrongBox 专用 Keybox（可选）",
+    "settings.keybox_strongbox_placeholder": "留空共享主 Keybox，如 strongbox.xml",
     "settings.advanced_title": "高级配置（默认方案）",
     "settings.advanced_sub": "补丁级别、设备标识与 Harvest 覆盖项",
     "settings.patch_system": "系统补丁级别",
@@ -148,7 +158,7 @@ export const MESSAGES = {
     "settings.appearance_title": "外观与语言",
     "settings.theme": "深色主题",
     "settings.language": "界面语言",
-    "settings.about": "PhaseTEE v1.0.5 · 基于 JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.1.0 · 基于 JingMatrix/TEESimulator",
   },
   "en": {
     "app.title": "PhaseTEE",
@@ -219,6 +229,8 @@ export const MESSAGES = {
     "apps.mode_patch": "Patch",
     "apps.mode_generation": "Generation",
     "apps.keybox_label": "Keybox",
+    "apps.keybox_strongbox_label": "StrongBox Keybox (Optional)",
+    "apps.keybox_strongbox_placeholder": "Leave empty to share primary Keybox, e.g. strongbox.xml",
     "settings.title": "Settings",
     "settings.sub": "Keybox, keys, RKP & advanced options",
     "settings.keybox_title": "Keybox Management",
@@ -268,6 +280,14 @@ export const MESSAGES = {
     "settings.rkp_restore": "Restore Prop",
     "settings.rkp_deleted": "Deleted",
     "settings.rkp_active": "Active",
+    "settings.stealth_title": "Stealth & StrongBox Policy",
+    "settings.stealth_sub": "Avoid TEE/StrongBox shared-signer mismatches and sub-ms TA timing tells",
+    "settings.strongbox_broken": "Hide StrongBox from Target Apps",
+    "settings.strongbox_broken_desc": "Return native HARDWARE_TYPE_UNAVAILABLE so target apps fall back to TEE (recommended without a dedicated StrongBox Keybox)",
+    "settings.timing_model": "Secure-World Timing Simulation",
+    "settings.timing_model_desc": "Shape software TA latency to match real hardware timing envelopes",
+    "settings.keybox_strongbox": "StrongBox Keybox (Optional)",
+    "settings.keybox_strongbox_placeholder": "Leave empty to share primary Keybox, e.g. strongbox.xml",
     "settings.advanced_title": "Advanced (Default Profile)",
     "settings.advanced_sub": "Patch levels, identity fields, and Harvest overrides",
     "settings.patch_system": "System Patch",
@@ -296,7 +316,7 @@ export const MESSAGES = {
     "settings.appearance_title": "Appearance & Language",
     "settings.theme": "Dark Theme",
     "settings.language": "Language",
-    "settings.about": "PhaseTEE v1.0.5 · Based on JingMatrix/TEESimulator",
+    "settings.about": "PhaseTEE v1.1.0 · Based on JingMatrix/TEESimulator",
   },
 };
 

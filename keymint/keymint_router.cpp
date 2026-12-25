@@ -15,6 +15,7 @@
 #include <unistd.h>                       // getuid / getpid
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdarg>
 #include <condition_variable>
@@ -92,6 +93,8 @@ std::vector<Profile> g_profiles;
 // failing while the daemon has not pushed a config yet; see WaitForDefaultTa.
 std::condition_variable g_cfg_cv;
 bool g_strongbox_ok = false;  // device can patch real StrongBox keys; else StrongBox forces generation
+bool g_strongbox_force_broken = false;
+std::atomic<bool> g_timing_model{true};
 // Latched once keystore2 signals earlyBootEnded(), or once the OS reports boot completed / bootanim
 // stopped. TAs built after early boot (e.g. on config rescan or late injection) are marked ended so
 // EARLY_BOOT_ONLY keys cannot be created or imported after early boot.
@@ -111,8 +114,15 @@ std::vector<uint8_t> g_stage_module_hash;  // MODULE_HASH to seed each TA with a
 bool g_stage_locked = true;
 int32_t g_stage_vb_state = 0;
 bool g_stage_strongbox_ok = false;
+bool g_stage_strongbox_force_broken = false;
+bool g_stage_timing_model = true;
+std::vector<uint8_t> g_stage_unique_id_hbk;
 int32_t g_stage_attest_version_tee = 400;
 int32_t g_stage_attest_version_strongbox = 300;
+
+// UIDs dynamically learned from ATTESTATION_APPLICATION_ID (covers isolated services / SDK sandbox
+// child processes spawned after config push). Guarded by g_cfg_mu, cleared on commit.
+std::map<int32_t, std::string> g_learned_uids;
 
 // --- Per-caller usage stats --------------------------------------------------
 // Every app that asks us for a key this boot is recorded here from generateKey,
@@ -187,10 +197,20 @@ struct ForwardGuard {
 struct RequestTarget {
   TaPtr ta;
   bool patch_mode = false;
-  // The profile's id, for the log: on a device with more than one profile it says which keybox
-  // signed a chain.
   std::string id;
+  bool refuse_creation = false;
 };
+
+bool RefusesCreationAt(SecurityLevel level) {
+  return level == SecurityLevel::STRONGBOX && g_strongbox_force_broken;
+}
+
+bool ProfileHasUid(const Profile& prof, uint32_t uid) {
+  for (int32_t u : prof.uids) {
+    if (static_cast<uint32_t>(u) == uid) return true;
+  }
+  return false;
+}
 
 RequestTarget ProfileForRequest(const std::vector<KeyParameter>& params, uid_t caller_uid,
                                 SecurityLevel level) {
@@ -211,16 +231,13 @@ RequestTarget ProfileForRequest(const std::vector<KeyParameter>& params, uid_t c
     for (const auto& prof : g_profiles) {
       for (const auto& pkg : prof.packages) {
         if (hay.find(pkg.name) == std::string::npos) continue;
-        if (caller_user >= 0 && pkg.user_id != caller_user) {
-          // A seam, not an outcome: it fires per candidate package on every request that carries an
-          // attestation application id, and says nothing a reader wants unless routing is the thing
-          // under investigation.
-          LOGD("ProfileForRequest: '%s' matches profile '%s' for user %d, not the caller's user "
-               "%d; skipped",
-               pkg.name.c_str(), prof.id.c_str(), pkg.user_id, caller_user);
-          continue;
+        if (caller_user >= 0 && pkg.user_id != caller_user) continue;
+        if (caller_uid != static_cast<uid_t>(-1) &&
+            !ProfileHasUid(prof, static_cast<uint32_t>(caller_uid)) &&
+            g_learned_uids.size() < 512) {
+          g_learned_uids[static_cast<int32_t>(caller_uid)] = prof.id;
         }
-        return {prof.TaFor(level), prof.patch_mode, prof.id};
+        return {prof.TaFor(level), prof.patch_mode, prof.id, RefusesCreationAt(level)};
       }
     }
   }
@@ -229,8 +246,14 @@ RequestTarget ProfileForRequest(const std::vector<KeyParameter>& params, uid_t c
   // profile (and mint it in the TA) or the key it later attests is signed by a key we do not hold.
   if (caller_uid != static_cast<uid_t>(-1)) {
     for (const auto& prof : g_profiles) {
-      for (int32_t uid : prof.uids) {
-        if (static_cast<uid_t>(uid) == caller_uid) return {prof.TaFor(level), prof.patch_mode, prof.id};
+      if (ProfileHasUid(prof, static_cast<uint32_t>(caller_uid)))
+        return {prof.TaFor(level), prof.patch_mode, prof.id, RefusesCreationAt(level)};
+    }
+    auto it = g_learned_uids.find(static_cast<int32_t>(caller_uid));
+    if (it != g_learned_uids.end()) {
+      for (const auto& prof : g_profiles) {
+        if (prof.id == it->second)
+          return {prof.TaFor(level), prof.patch_mode, prof.id, RefusesCreationAt(level)};
       }
     }
   }
@@ -299,6 +322,32 @@ constexpr int32_t kNotYetAvailable = -85;
 // ErrorCode::EARLY_BOOT_ENDED. Returned when a request tries to create or import an
 // EARLY_BOOT_ONLY key after early boot has already ended.
 constexpr int32_t kEarlyBootEnded = -73;
+constexpr int32_t kHardwareTypeUnavailable = -68;
+
+// Secure-world timing side-channel model (wuhudiao/BL): software TA work runs in normal-world
+// sub-milliseconds; charge a realistic secure-world latency envelope on TA-bound ops only.
+void ChargeSecureWorldDelay(uint64_t elapsed_ms, uint32_t min_ms, uint32_t max_ms) {
+  if (!g_timing_model.load(std::memory_order_relaxed)) return;
+  thread_local uint64_t rng = 0;
+  if (!rng) {
+    rng = NowMonoMs() ^ (static_cast<uint64_t>(getpid()) << 16) ^ 0x9e3779b97f4a7c15ULL;
+    if (!rng) rng = 1;
+  }
+  rng ^= rng << 13;
+  rng ^= rng >> 7;
+  rng ^= rng << 17;
+  const uint32_t span = max_ms >= min_ms ? (max_ms - min_ms + 1) : 1;
+  const uint32_t target_ms = min_ms + static_cast<uint32_t>(rng % span);
+  if (elapsed_ms >= target_ms) return;
+  uint32_t remain = target_ms - static_cast<uint32_t>(elapsed_ms);
+  while (remain > 0) {
+    struct timespec req{static_cast<time_t>(remain / 1000), static_cast<long>((remain % 1000) * 1000000L)};
+    struct timespec rem{};
+    if (nanosleep(&req, &rem) == 0) break;
+    if (errno != EINTR) break;
+    remain = static_cast<uint32_t>(rem.tv_sec * 1000L + rem.tv_nsec / 1000000L);
+  }
+}
 
 // True once early boot has ended. Checks the latched flag first, then the OS properties so a
 // module injected or rescanned after boot never starts with a fresh early-boot TA.
@@ -959,6 +1008,8 @@ class ForwardedKeyMintOperation : public BnKeyMintOperation {
   size_t in_total_ = 0;
 };
 
+extern "C" bool teesim_strongbox_hidden_for(int32_t uid);
+
 // --- IKeyMintDevice ----------------------------------------------------------
 
 class TeesimKeyMintDevice : public BnKeyMintDevice {
@@ -974,8 +1025,8 @@ class TeesimKeyMintDevice : public BnKeyMintDevice {
     }
     info->versionNumber = 400;
     info->securityLevel = level_;
-    info->keyMintName = "TEESimulator";
-    info->keyMintAuthorName = "TEESimulator";
+    info->keyMintName = "KeyMint";
+    info->keyMintAuthorName = "Google";
     info->timestampTokenRequired = false;
     return ndk::ScopedAStatus::ok();
   }
@@ -1041,6 +1092,11 @@ class TeesimKeyMintDevice : public BnKeyMintDevice {
         return st;
       }
       return NoRealHal(__func__);
+    }
+    if (t.refuse_creation) {
+      LOGI("generateKey: %s is forced broken for target; returning HARDWARE_TYPE_UNAVAILABLE",
+           LevelName(level_));
+      return Status(kHardwareTypeUnavailable);
     }
     // A target's symmetric key is forwarded, not simulated (see IsAsymmetricKeyRequest). An attest
     // key is always asymmetric, so this never diverts one.
@@ -1153,6 +1209,11 @@ class TeesimKeyMintDevice : public BnKeyMintDevice {
       }
       return NoRealHal(__func__);
     }
+    if (t.refuse_creation) {
+      LOGI("importKey: %s is forced broken for target; returning HARDWARE_TYPE_UNAVAILABLE",
+           LevelName(level_));
+      return Status(kHardwareTypeUnavailable);
+    }
     // As in generateKey, a symmetric key is forwarded rather than simulated.
     if (!IsAsymmetricKeyRequest(keyParams)) {
       if (real_) {
@@ -1243,9 +1304,17 @@ class TeesimKeyMintDevice : public BnKeyMintDevice {
     auto km = ToKmVec(params);
     TsAuthToken at;
     TsBeginResult* res = nullptr;
+    Elapsed beg_el;
     int32_t rc = teesim_km_begin(ta.get(), static_cast<int32_t>(purpose), keyBlob.data(),
                                  keyBlob.size(), km.data(), km.size(), FlattenAuth(authToken, &at),
                                  &res);
+    if (rc == 0) {
+      if (level_ == SecurityLevel::STRONGBOX) {
+        ChargeSecureWorldDelay(beg_el.Ms(), 12, 24);
+      } else {
+        ChargeSecureWorldDelay(beg_el.Ms(), 5, 12);
+      }
+    }
     if (rc != 0) {
       LOGW("begin: FAILED in the TA: rc=%d(%s); %s", rc, teesim_km_err_name(rc), what.c_str());
       return Status(rc);
@@ -1390,6 +1459,10 @@ class TeesimKeyMintDevice : public BnKeyMintDevice {
                                       int64_t passwordSid, int64_t biometricSid,
                                       KeyCreationResult* out) override {
     LogContext lc_(RequestCtx());
+    if (level_ == SecurityLevel::STRONGBOX &&
+        teesim_strongbox_hidden_for(static_cast<int32_t>(AIBinder_getCallingUid()))) {
+      return Status(kHardwareTypeUnavailable);
+    }
     ForwardGuard g;
     return real_ ? real_->importWrappedKey(wrappedKeyData, wrappingKeyBlob, maskingKey,
                                            unwrappingParams, passwordSid, biometricSid, out)
@@ -1587,6 +1660,14 @@ class TeesimKeyMintDevice : public BnKeyMintDevice {
                                         ak.blob, ak.blob_len, ak.params.data(), ak.params.size(),
                                         ak.issuer, ak.issuer_len, &res);
     const unsigned long long ta_ms = ta_el.Ms();
+    if (rc == 0) {
+      const bool attested = HasAttestationChallenge(keyParams) || attestationKey.has_value();
+      if (level_ == SecurityLevel::STRONGBOX) {
+        ChargeSecureWorldDelay(ta_ms, attested ? 32 : 16, attested ? 58 : 30);
+      } else {
+        ChargeSecureWorldDelay(ta_ms, attested ? 18 : 8, attested ? 32 : 16);
+      }
+    }
     if (rc != 0) {
       LOGW("Simulate: FAILED in the TA: rc=%d(%s)", rc, teesim_km_err_name(rc));
       return Status(rc);
@@ -1652,6 +1733,13 @@ extern "C" void teesim_cfg_begin(const TsBootInfo* boot) {
   g_stage_locked = boot->device_locked;
   g_stage_vb_state = boot->verified_boot_state;
   g_stage_strongbox_ok = boot->strongbox_available;
+  g_stage_strongbox_force_broken = boot->strongbox_force_broken;
+  g_stage_timing_model = boot->timing_model;
+  if (boot->unique_id_hbk && boot->unique_id_hbk_len > 0) {
+    g_stage_unique_id_hbk.assign(boot->unique_id_hbk, boot->unique_id_hbk + boot->unique_id_hbk_len);
+  } else {
+    g_stage_unique_id_hbk.clear();
+  }
   g_stage_attest_version_tee = boot->attest_version_tee;
   g_stage_attest_version_strongbox = boot->attest_version_strongbox;
 }
@@ -1672,15 +1760,30 @@ extern "C" bool teesim_cfg_add_profile(const TsProfile* p) {
   // keys match and any of our blobs decrypts under either — but each stamps its own level into the
   // keys it mints, so operations read a key's characteristics at the level it was minted at with no
   // per-request override. `p->security_level` is retained only for the staged-profile log line.
-  auto buildTa = [&](int32_t level) -> ::Ta* {
-    return teesim_km_init_ex(p->keybox, p->keybox_len, level, p->os_version, p->os_patchlevel,
+  auto buildTa = [&](const uint8_t* kb, size_t kb_len, int32_t level) -> ::Ta* {
+    return teesim_km_init_ex(kb, kb_len, level, p->os_version, p->os_patchlevel,
                              p->vendor_patchlevel, p->boot_patchlevel, g_stage_vb_key.data(),
                              g_stage_vb_key.size(), vb_hash, vb_hash_len, g_stage_locked,
                              g_stage_vb_state, g_stage_attest_version_tee,
-                             g_stage_attest_version_strongbox, p->ids);
+                             g_stage_attest_version_strongbox, p->ids,
+                             g_stage_unique_id_hbk.empty() ? nullptr : g_stage_unique_id_hbk.data(),
+                             g_stage_unique_id_hbk.size());
   };
-  ::Ta* ta_tee = buildTa(static_cast<int32_t>(SecurityLevel::TRUSTED_ENVIRONMENT));
-  ::Ta* ta_sb = buildTa(static_cast<int32_t>(SecurityLevel::STRONGBOX));
+  ::Ta* ta_tee = buildTa(p->keybox, p->keybox_len, static_cast<int32_t>(SecurityLevel::TRUSTED_ENVIRONMENT));
+  ::Ta* ta_sb = nullptr;
+  bool own_sb_keybox = p->keybox_strongbox && p->keybox_strongbox_len > 0;
+  if (own_sb_keybox) {
+    ta_sb = buildTa(p->keybox_strongbox, p->keybox_strongbox_len,
+                    static_cast<int32_t>(SecurityLevel::STRONGBOX));
+    if (!ta_sb) {
+      LOGW("teesim_cfg_add_profile: profile %s StrongBox keybox unusable; falling back to TEE keybox",
+           p->id ? p->id : "?");
+      own_sb_keybox = false;
+    }
+  }
+  if (!ta_sb) {
+    ta_sb = buildTa(p->keybox, p->keybox_len, static_cast<int32_t>(SecurityLevel::STRONGBOX));
+  }
   if (!ta_tee || !ta_sb) {
     LOGE("teesim_cfg_add_profile: profile %s failed to build (bad keybox?)", p->id ? p->id : "?");
     if (ta_tee) teesim_km_destroy(ta_tee);
@@ -1691,6 +1794,7 @@ extern "C" bool teesim_cfg_add_profile(const TsProfile* p) {
   prof.id = p->id ? p->id : "";
   prof.ta_tee = WrapTa(ta_tee);
   prof.ta_strongbox = WrapTa(ta_sb);
+  (void)own_sb_keybox;
   prof.patch_mode = p->mode && std::string(p->mode) == "patch";
   // Seed both instances with the device-wide MODULE_HASH so a generation-mode key either mints carries
   // the tag, independent of keystore2's one-shot delivery. Prefer keystore2's captured bytes; fall
@@ -1743,6 +1847,9 @@ extern "C" int teesim_cfg_commit(uint64_t /*epoch*/, char* /*err*/, size_t /*err
     g_profiles = std::move(g_staging);
     g_staging.clear();
     g_strongbox_ok = g_stage_strongbox_ok;
+    g_strongbox_force_broken = g_stage_strongbox_force_broken;
+    g_timing_model.store(g_stage_timing_model, std::memory_order_relaxed);
+    g_learned_uids.clear();
     n = static_cast<int>(g_profiles.size());
   }
   // Release anything parked in WaitForDefaultTa now that there is a TA to serve it.
@@ -1756,12 +1863,21 @@ extern "C" int teesim_cfg_commit(uint64_t /*epoch*/, char* /*err*/, size_t /*err
 extern "C" bool teesim_is_target_uid(int32_t uid) {
   if (uid < 0) return false;
   std::lock_guard<std::mutex> lk(g_cfg_mu);
+  if (g_learned_uids.count(uid) != 0) return true;
   for (const auto& prof : g_profiles) {
     for (int32_t u : prof.uids) {
       if (u == uid) return true;
     }
   }
   return false;
+}
+
+extern "C" bool teesim_strongbox_hidden_for(int32_t uid) {
+  {
+    std::lock_guard<std::mutex> lk(g_cfg_mu);
+    if (!g_strongbox_force_broken) return false;
+  }
+  return teesim_is_target_uid(uid);
 }
 
 // --- RKP-only delete-intent tracking -------------------------------------------------------------
@@ -1818,21 +1934,26 @@ extern "C" char* teesim_rkp_reassert_json_alloc(void) {
   return strdup(out.c_str());
 }
 
-extern "C" bool teesim_cfg_resign(const char* profile_id, const uint8_t* leaf, size_t leaf_len,
+extern "C" bool teesim_cfg_resign(const char* profile_id, int32_t security_level,
+                                  const uint8_t* leaf, size_t leaf_len,
                                   TsCertSink sink, void* ctx) {
   if (!profile_id || !leaf || leaf_len == 0 || !sink) return false;
-  LOGI("teesim_cfg_resign: request for profile '%s' (leaf %zu bytes)", profile_id, leaf_len);
+  const SecurityLevel level = static_cast<SecurityLevel>(security_level);
+  LOGI("teesim_cfg_resign: request for profile '%s' at level=%s (leaf %zu bytes)",
+       profile_id, LevelName(level), leaf_len);
   TaPtr ta;
+  bool refused = false;
   {
     std::lock_guard<std::mutex> lk(g_cfg_mu);
+    refused = RefusesCreationAt(level);
     for (const auto& prof : g_profiles) {
       if (prof.id == profile_id) {
-        // Re-signing is level-independent (same keybox and patched root of trust at either level).
-        ta = prof.ta_tee;
+        if (!refused) ta = prof.TaFor(level);
         break;
       }
     }
   }
+  if (refused) return false;
   if (!ta) {
     LOGW("teesim_cfg_resign: unknown profile '%s'", profile_id);
     return false;
@@ -1865,7 +1986,8 @@ extern "C" bool teesim_cfg_resign(const char* profile_id, const uint8_t* leaf, s
 // real StrongBox HAL exists. This runs once per proxy (the caller caches the
 // result), and the ForwardGuard keeps this getHardwareInfo from looping back
 // through the interceptor. Any failure leaves the passed fallback in place.
-extern "C" AIBinder* teesim_router_new_device(int32_t security_level, AIBinder* real_binder) {
+extern "C" AIBinder* teesim_router_new_device(int32_t security_level, AIBinder* real_binder,
+                                              int32_t* out_level) {
   std::shared_ptr<IKeyMintDevice> real;
   if (real_binder) {
     ndk::SpAIBinder sp(real_binder);
@@ -1911,5 +2033,6 @@ extern "C" AIBinder* teesim_router_new_device(int32_t security_level, AIBinder* 
   ndk::SpAIBinder b = dev->asBinder();
   AIBinder* raw = b.get();
   AIBinder_incStrong(raw);
+  if (out_level) *out_level = security_level;
   return raw;
 }

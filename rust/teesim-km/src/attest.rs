@@ -8,11 +8,10 @@
 // At least one key must be present, but neither is individually required.
 
 use base64::{engine::general_purpose, Engine as _};
-use kmr_common::{
-    crypto::ec, crypto::rsa, crypto::CurveType, crypto::KeyMaterial, Error,
-};
+use kmr_common::crypto::{ec, rsa, KeyMaterial};
 use kmr_ta::device::{RetrieveCertSigningInfo, SigningAlgorithm, SigningKeyType};
-use kmr_wire::keymint::{self, EcCurve};
+use kmr_common::Error;
+use kmr_wire::keymint;
 use roxmltree::Document;
 use x509_cert::der::asn1::ObjectIdentifier;
 use x509_cert::der::Decode;
@@ -27,6 +26,7 @@ struct AlgoInfo {
     key: KeyMaterial,
     chain: Vec<keymint::Certificate>,
     non_green_rkp: bool,
+    is_strongbox: bool,
 }
 
 /// Signing information for the asymmetric key types we attest with. Each algorithm is optional; a
@@ -73,36 +73,83 @@ impl CertSignInfo {
 }
 
 impl CertSignInfo {
-    /// Parse a keybox.xml string and extract whichever of the RSA and EC signing keys/chains it
-    /// carries. Requires at least one; a factory keybox has both, an RKP-extracted keybox only EC.
-    pub fn new(keybox_xml: &str) -> Result<Self, String> {
+    /// Parse a keybox.xml string and extract the best RSA and/or EC signing keys/chains.
+    ///
+    /// - Algorithm names are matched case-insensitively (`rsa`, `ecdsa`, `ec`).
+    /// - EC private keys may be SEC1 (`ECPrivateKey`) or PKCS#8 (`PrivateKeyInfo`);
+    ///   RSA private keys may be PKCS#1 or PKCS#8.
+    /// - Damaged entries (e.g. an EC key pasted into `<Key algorithm="rsa">`) are
+    ///   skipped with a warning rather than rejecting the whole keybox.
+    /// - When several `<Key>` blocks exist for one algorithm, prefer clean (non-
+    ///   orange RKP) chains and ones whose certificate subject matches the level
+    ///   being built (`prefer_strongbox`).
+    pub fn new(keybox_xml: &str, prefer_strongbox: bool) -> Result<Self, String> {
         let doc = Document::parse(keybox_xml).map_err(|e| format!("keybox parse: {e:?}"))?;
 
-        let node = |algo: &str| {
-            doc.descendants()
-                .find(|n| n.has_tag_name("Key") && n.attribute("algorithm") == Some(algo))
-        };
+        let mut rsa: Option<AlgoInfo> = None;
+        let mut ec: Option<AlgoInfo> = None;
+        let mut rsa_score = -1i32;
+        let mut ec_score = -1i32;
 
-        let rsa = node("rsa").map(|n| parse_algo(n, SigningAlgorithm::Rsa)).transpose()?;
-        let ec = node("ecdsa").map(|n| parse_algo(n, SigningAlgorithm::Ec)).transpose()?;
+        for node in doc
+            .descendants()
+            .filter(|n| n.has_tag_name("Key"))
+        {
+            let algo_attr = node.attribute("algorithm").unwrap_or("").trim();
+            let is_rsa = algo_attr.eq_ignore_ascii_case("rsa");
+            let is_ec = algo_attr.eq_ignore_ascii_case("ecdsa") || algo_attr.eq_ignore_ascii_case("ec");
+            if !is_rsa && !is_ec {
+                continue;
+            }
+            let parsed = parse_algo(node, if is_rsa { SigningAlgorithm::Rsa } else { SigningAlgorithm::Ec });
+            let info = match parsed {
+                Ok(i) => i,
+                Err(e) => {
+                    log::warn!(
+                        "CertSignInfo: skipping unusable {} keybox entry: {}",
+                        if is_rsa { "RSA" } else { "EC" },
+                        e
+                    );
+                    continue;
+                }
+            };
+            // Score: clean RKP chain (+2) + matching StrongBox/TEE level (+1).
+            let score = (if info.non_green_rkp { 0 } else { 2 })
+                + (if info.is_strongbox == prefer_strongbox { 1 } else { 0 });
+            if is_rsa {
+                if rsa.is_none() || score >= rsa_score {
+                    rsa_score = score;
+                    rsa = Some(info);
+                }
+            } else if ec.is_none() || score >= ec_score {
+                ec_score = score;
+                ec = Some(info);
+            }
+        }
 
         if rsa.is_none() && ec.is_none() {
-            return Err("keybox: no <Key algorithm=\"rsa\"> or <Key algorithm=\"ecdsa\">".to_string());
+            return Err(
+                "keybox: no usable <Key algorithm=\"rsa\"> or <Key algorithm=\"ecdsa\"> entry"
+                    .to_string(),
+            );
         }
 
         let info = CertSignInfo { rsa, ec };
         // Every profile builds one TA per security level from the same keybox, so the chain is
         // described once per distinct keybox rather than once per TA.
         static LAST_LOGGED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
-        let digest = crate::resign::fnv1a(keybox_xml.as_bytes());
+        let digest = crate::resign::fnv1a(keybox_xml.as_bytes()) ^ (u64::from(prefer_strongbox));
         let first = LAST_LOGGED.lock().map(|mut last| std::mem::replace(&mut *last, digest) != digest);
         if first.unwrap_or(true) {
             log::info!(
-                "CertSignInfo::new: keybox parsed (rsa={}, ec={}, rsa_non_green_rkp={}, ec_non_green_rkp={}) id={digest:016x}",
+                "CertSignInfo::new: keybox parsed (sb={}, rsa={}, ec={}, rsa_sb={}, ec_sb={}, rsa_non_green_rkp={}, ec_non_green_rkp={}) id={digest:016x}",
+                prefer_strongbox,
                 info.rsa.is_some(),
                 info.ec.is_some(),
+                info.rsa.as_ref().is_some_and(|a| a.is_strongbox),
+                info.ec.as_ref().is_some_and(|a| a.is_strongbox),
                 info.rsa.as_ref().is_some_and(|a| a.non_green_rkp),
-                info.ec.as_ref().is_some_and(|a| a.non_green_rkp)
+                info.ec.as_ref().is_some_and(|a| a.non_green_rkp),
             );
             if let Some(a) = &info.rsa {
                 crate::resign::log_chain("keybox RSA chain", &a.chain);
@@ -131,7 +178,7 @@ fn parse_algo(node: roxmltree::Node, algo: SigningAlgorithm) -> Result<AlgoInfo,
         .ok_or_else(|| format!("{name}: missing PrivateKey"))?
         .text()
         .ok_or_else(|| format!("{name}: empty PrivateKey"))?;
-    let key_der = decode_pem(priv_pem)?;
+    let mut key_der = decode_pem(priv_pem)?;
 
     let mut chain = Vec::new();
     for cert in node.descendants().filter(|n| n.has_tag_name("Certificate")) {
@@ -143,14 +190,135 @@ fn parse_algo(node: roxmltree::Node, algo: SigningAlgorithm) -> Result<AlgoInfo,
     }
 
     let key = match algo {
-        SigningAlgorithm::Rsa => KeyMaterial::Rsa(rsa::Key(key_der).into()),
-        // Keyboxes in the field use NIST P-256 for the EC batch key.
+        SigningAlgorithm::Rsa => {
+            if let Some(pkcs1) = unwrap_pkcs8_octets(&key_der, RSA_ENCRYPTION_OID) {
+                key_der = pkcs1;
+            }
+            if !is_valid_pkcs1_rsa(&key_der) {
+                return Err(format!("{name}: private key is not a valid PKCS#1 RSAPrivateKey"));
+            }
+            KeyMaterial::Rsa(rsa::Key(key_der).into())
+        }
         SigningAlgorithm::Ec => {
-            KeyMaterial::Ec(EcCurve::P256, CurveType::Nist, ec::Key::P256(ec::NistKey(key_der)).into())
+            if let Ok(km) = ec::import_pkcs8_key(&key_der) {
+                km
+            } else if let Ok(km) = ec::import_sec1_private_key(&key_der) {
+                km
+            } else {
+                return Err(format!("{name}: neither PKCS#8 nor SEC1 EC key could be parsed"));
+            }
         }
     };
+
     let non_green_rkp = chain_has_non_green_rkp(&chain);
-    Ok(AlgoInfo { key, chain, non_green_rkp })
+    let is_strongbox = chain_is_strongbox(&chain);
+    Ok(AlgoInfo { key, chain, non_green_rkp, is_strongbox })
+}
+
+const RSA_ENCRYPTION_OID: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+
+struct TlvSpan<'a> {
+    tag: u8,
+    value: &'a [u8],
+    total: usize,
+}
+
+fn read_tlv(input: &[u8]) -> Option<TlvSpan<'_>> {
+    if input.len() < 2 {
+        return None;
+    }
+    let tag = input[0];
+    let mut i = 1;
+    let l0 = input[i];
+    i += 1;
+    let len = if l0 & 0x80 == 0 {
+        usize::from(l0)
+    } else {
+        let n = usize::from(l0 & 0x7f);
+        if n == 0 || n > 4 || input.len() < i + n {
+            return None;
+        }
+        let mut v = 0usize;
+        for &b in &input[i..i + n] {
+            v = (v << 8) | usize::from(b);
+        }
+        i += n;
+        v
+    };
+    let end = i.checked_add(len)?;
+    if end > input.len() {
+        return None;
+    }
+    Some(TlvSpan { tag, value: &input[i..end], total: end })
+}
+
+/// Structural check for a PKCS#1 `RSAPrivateKey`: SEQUENCE of at least 9 INTEGERs
+/// starting with version 0 (or 1 for multi-prime).
+fn is_valid_pkcs1_rsa(der: &[u8]) -> bool {
+    let Some(seq) = read_tlv(der) else {
+        return false;
+    };
+    if seq.tag != 0x30 || seq.total != der.len() {
+        return false;
+    }
+    let mut rest = seq.value;
+    let mut count = 0usize;
+    while !rest.is_empty() {
+        let Some(t) = read_tlv(rest) else {
+            return false;
+        };
+        if t.tag != 0x02 || t.value.is_empty() {
+            return false;
+        }
+        if count == 0 && t.value != [0x00] && t.value != [0x01] {
+            return false;
+        }
+        count += 1;
+        rest = &rest[t.total..];
+    }
+    count >= 9
+}
+
+/// If `der` is a PKCS#8 `PrivateKeyInfo` whose AlgorithmIdentifier OID equals
+/// `expected_oid`, return the inner `privateKey` OCTET STRING bytes.
+fn unwrap_pkcs8_octets(der: &[u8], expected_oid: [u8; 9]) -> Option<Vec<u8>> {
+    let seq = read_tlv(der)?;
+    if seq.tag != 0x30 {
+        return None;
+    }
+    let ver = read_tlv(seq.value)?;
+    if ver.tag != 0x02 || ver.value != [0x00] {
+        return None;
+    }
+    let rest1 = &seq.value[ver.total..];
+    let alg = read_tlv(rest1)?;
+    if alg.tag != 0x30 {
+        return None;
+    }
+    let oid = read_tlv(alg.value)?;
+    if oid.tag != 0x06 || oid.value != expected_oid {
+        return None;
+    }
+    let rest2 = &rest1[alg.total..];
+    let oct = read_tlv(rest2)?;
+    if oct.tag != 0x04 || oct.value.is_empty() {
+        return None;
+    }
+    Some(oct.value.to_vec())
+}
+
+/// True when any certificate's subject DN names StrongBox (e.g. `O=StrongBox` or
+/// `title=StrongBox`), distinguishing StrongBox batch certs from TEE ones.
+fn chain_is_strongbox(chain: &[keymint::Certificate]) -> bool {
+    for cert in chain {
+        if let Ok(parsed) = Certificate::from_der(&cert.encoded_certificate) {
+            let subj = parsed.tbs_certificate.subject.to_string().to_ascii_lowercase();
+            if subj.contains("strongbox") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// True when any certificate in the chain carries an RKP provisioningInfo extension whose

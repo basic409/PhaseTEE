@@ -147,7 +147,7 @@ keystore_pid() {
 interceptor_line() {
   maps=/proc/$1/maps
   cat "$maps" >/dev/null 2>&1 || return 2
-  line=$(grep -E 'libteesim_|/data/local/tmp/lib[0-9A-Za-z]{8}\.so \(deleted\)$' "$maps" 2>/dev/null | head -n 1)
+  line=$(grep -E 'libteesim_|/data/local/tmp/lib(pt_[0-9A-Za-z]{10}|[0-9A-Za-z]{8})\.so \(deleted\)$' "$maps" 2>/dev/null | head -n 1)
   [ -n "$line" ] || return 1
   echo "$line"
 }
@@ -174,7 +174,7 @@ supervisor_pid() {
 }
 
 daemon_pid() {
-  p=$(pidof teesim 2>/dev/null)
+  p=$(pidof ks-ctrl 2>/dev/null)
   [ -n "$p" ] || return 1
   set -- $p
   echo "$1"
@@ -340,7 +340,7 @@ report_arm() {
     say "interceptor loaded into the keystore daemon (pid $ks)"
     return 0
   fi
-  warn "25 秒内没看到拦截器进 keystore；看 $DATA/log 与 logcat -s TEESimulator"
+  warn "25 秒内没看到拦截器进 keystore；看 $DATA/log 与 logcat -s PhaseTEE"
   return 1
 }
 

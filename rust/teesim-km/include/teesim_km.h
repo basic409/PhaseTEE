@@ -104,7 +104,8 @@ Ta *teesim_km_init_ex(const uint8_t *keybox_ptr, size_t keybox_len,
                       size_t vb_key_len, const uint8_t *vb_hash, size_t vb_hash_len,
                       bool device_locked, int32_t verified_boot_state,
                       int32_t attest_version_tee, int32_t attest_version_strongbox,
-                      const TsDeviceIds *ids);
+                      const TsDeviceIds *ids,
+                      const uint8_t *unique_id_hbk, size_t unique_id_hbk_len);
 void teesim_km_destroy(Ta *handle);
 bool teesim_km_is_marked(const uint8_t *blob_ptr, size_t blob_len);
 

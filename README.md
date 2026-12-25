@@ -19,6 +19,12 @@
    - 按 UID 单 `del-batch` 子进程批量顺序删除（多 UID 最多 4 并发），支持 POST JSON body 传 `ids`。
 7. **覆盖更新注入稳定性修复**
    - `module/supervise.sh` 启动前统一清理 `$MODDIR/$ABI` 与 `classes.dex` 的 SELinux 上下文为 `u:object_r:adb_data_file:s0`，避免应用内覆盖升级继承 MCS 分类标签导致 `keystore2` 注入失败。
+8. **StrongBox 隔离与原生屏蔽（v1.1.0）**
+   - 每方案支持独立 `keyboxStrongBox`，并在 `ReAttest` 重签时按叶证书安全级别分发对应 TA；新增全局 `strongBox.forceBroken` 选项，在 `keystore2` 的 `IKeystoreService::getSecurityLevel` 与 `sqlite3_column_blob` 层对目标应用原生返回 `HARDWARE_TYPE_UNAVAILABLE`。
+9. **隐蔽性加固与去特征化（v1.1.0）**
+   - 新增可开关的安全世界耗时模型（`stealth.timingModel`）、每设备持久化 `unique_id_hbk`（`ta_secrets.json`）、中性化 TA/进程/套接字/探针别名/随机库名（`libpt_*`），注入握手启用 `SCM_CREDENTIALS` 校验与 `dlerror()` 清理，Patch 模式补齐 RSA 签名算法 `NULL` 参数（RFC 4055 / 5758）。
+10. **Keybox 解析与隔离进程覆盖增强（v1.1.0）**
+    - 支持 EC PKCS#8 与 SEC1 私钥、损坏条目容错与多条目评分优选；补齐 `deviceLocked` / `earlyBootEnded` / `setAdditionalAttestationInfo` 拦截路由与 `import_key` 的 `EARLY_BOOT_ONLY` 拒绝；支持隔离服务与 SDK Sandbox 子进程 UID 发现及运行期动态学习。
 
 ## 模块适配与 WebUI
 

@@ -506,6 +506,14 @@ object KeyAdmin {
         o.put("version", Updater.currentVersion())
         harvest?.let { o.put("harvest", Harvester.toJson(it)) }
         o.put(
+            "strongBox",
+            JSONObject().put("forceBroken", ConfigStore.strongBoxForceBrokenSetting()),
+        )
+        o.put(
+            "stealth",
+            JSONObject().put("timingModel", ConfigStore.timingModelSetting()),
+        )
+        o.put(
             "lib",
             JSONObject().put("hook", Control.libHook ?: JSONObject.NULL).put("api", Control.libApi),
         )
@@ -549,8 +557,10 @@ object KeyAdmin {
      */
     private fun keysDb(query: Map<String, String>): JSONObject {
         val targets = targetUidToPackage(query["refresh"] == "1")
+        val rows = KeystoreDb.listKeys(targets)
+            ?: return JSONObject().put("ok", false).put("error", "Stored key inventory unavailable")
         val keys = JSONArray()
-        KeystoreDb.listKeys(targets).forEach { keys.put(it) }
+        rows.forEach { keys.put(it) }
         return JSONObject()
             .put("ok", true)
             .put("available", KeystoreDb.available())

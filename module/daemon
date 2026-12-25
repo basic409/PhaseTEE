@@ -18,10 +18,10 @@ fi
 # `restore-props`), under its own nice name so `pidof teesim` never mistakes it for the daemon.
 if [ -n "$2" ]; then
   exec /system/bin/app_process -Djava.class.path="$CLASSPATH" "$MODDIR" \
-    --nice-name="teesim-$2" org.matrix.teesim.App "$2"
+    --nice-name="ks-ctrl-$2" org.matrix.teesim.App "$2"
 fi
 
 # The trailing "$MODDIR" is args[0] to App.main, telling the daemon where the inject
 # binary and native libraries live.
 exec /system/bin/app_process -Djava.class.path="$CLASSPATH" "$MODDIR" \
-  --nice-name=teesim org.matrix.teesim.App "$MODDIR"
+  --nice-name=ks-ctrl org.matrix.teesim.App "$MODDIR"

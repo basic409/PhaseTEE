@@ -52,6 +52,7 @@ for so in "$MODDIR/$ABI"/libteesim_*.so; do
 done
 chmod 0755 "$MODDIR/daemon" "$MODDIR/$ABI/inject" "$MODDIR/$ABI/teesim-uds" "$MODDIR/$ABI"/libteesim_*.so 2>/dev/null || true
 rm -rf /data/misc/keystore/.teesim 2>/dev/null || true
+rm -f /data/misc/keystore/.teesim-ctl 2>/dev/null || true
 
 mkdir -p "$STATE" 2>/dev/null
 chmod 0700 "$STATE" 2>/dev/null

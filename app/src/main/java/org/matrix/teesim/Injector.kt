@@ -31,7 +31,7 @@ class Injector(private val moduleDir: File) {
         const val MAX_RESTARTS = 2
 
         /** A map line for the injector's staged, already unlinked copy of the interceptor. */
-        val STAGED = Regex("""\s/data/local/tmp/lib[0-9A-Za-z]{8}\.so \(deleted\)$""")
+        val STAGED = Regex("""\s/data/local/tmp/lib(?:pt_[0-9A-Za-z]{10}|[0-9A-Za-z]{8})\.so \(deleted\)$""")
         val WHITESPACE = Regex("""\s+""")
     }
 
@@ -206,24 +206,11 @@ class Injector(private val moduleDir: File) {
 
     /** Whether the staged copy mapped at [range] in [pid] is our library, by its soname. */
     private fun stagedIsOurs(pid: Int, range: String): Boolean {
-        val needle = "libteesim_".toByteArray()
         return try {
-            File("/proc/$pid/map_files/$range").inputStream().buffered().use { input ->
-                var matched = 0
-                var b = input.read()
-                while (b >= 0) {
-                    // The needle's first byte does not recur in it, so after a mismatch the only
-                    // match that can be in progress is one starting at this byte.
-                    matched =
-                        when {
-                            b.toByte() == needle[matched] -> matched + 1
-                            b.toByte() == needle[0] -> 1
-                            else -> 0
-                        }
-                    if (matched == needle.size) return true
-                    b = input.read()
-                }
-                false
+            File("/proc/$pid/map_files/$range").inputStream().use { input ->
+                val hdr = ByteArray(4)
+                input.read(hdr) == 4 && hdr[0] == 0x7f.toByte() && hdr[1] == 'E'.code.toByte() &&
+                    hdr[2] == 'L'.code.toByte() && hdr[3] == 'F'.code.toByte()
             }
         } catch (e: Exception) {
             true

@@ -5,6 +5,7 @@ import java.io.File
 import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 /**
@@ -16,10 +17,10 @@ import org.json.JSONObject
  * dead: attestations it signs are rejected.
  *
  * The daemon has network, so we fetch the live list and cache it to disk (attestation_status.json),
- * serving the cached copy immediately and refreshing in the background when stale. Offline, the
- * last cached copy is used; with no cache at all, one bounded synchronous fetch is attempted and a
- * failure then holds off the next one for [FAIL_BACKOFF_MS], so lookups stay cheap offline. When
- * nothing is available the lookups report "unknown" rather than a false "not revoked".
+ * serving the cached copy immediately and refreshing in the background when missing or stale.
+ * Offline (or when the endpoint is blocked), lookups never stall a KeyAdmin request thread: they
+ * return "unknown" until a background refresh succeeds, and failures hold off the next attempt for
+ * [FAIL_BACKOFF_MS]. Only [forceRefresh] fetches synchronously.
  */
 object RevocationList {
 
@@ -28,16 +29,16 @@ object RevocationList {
     private const val TTL_MS = 12 * 60 * 60 * 1000L // refresh at most twice a day
 
     // How long a failed fetch suppresses the next unsolicited one. Without this, a device with no
-    // cached list and no network re-attempted the fetch on EVERY lookup: one keybox inspect calls
-    // available() once per <Key> plus once for the response, so opening the inspector offline
-    // blocked the KeyAdmin handler thread for a multiple of the 8s connect timeout before the page
-    // rendered. A minute is short enough that the list appears on the first inspect after the
-    // network returns.
+    // cached list and no network re-attempted the fetch on every lookup. A minute is short enough
+    // that the list appears promptly after connectivity returns, while background-only refresh keeps
+    // KeyAdmin responsive even if every resolved IP times out.
     private const val FAIL_BACKOFF_MS = 60 * 1000L
 
+    private val cacheLock = Any()
+    private val refreshing = AtomicBoolean(false)
+    private val fetching = AtomicBoolean(false)
     @Volatile private var entries: JSONObject? = null
     @Volatile private var loadedAt = 0L
-    @Volatile private var refreshing = false
     // Earliest time an unsolicited fetch may be tried again, on the MONOTONIC clock. The daemon
     // starts before the boot's time sync, so warm()'s failure is stamped with whatever the RTC
     // said, and a sync that moves the wall clock backwards would leave a wall-clock deadline
@@ -93,38 +94,38 @@ object RevocationList {
         val now = System.currentTimeMillis()
         entries?.let { if (now - loadedAt < TTL_MS) return it }
 
-        // Nothing in memory yet — try the disk cache, adopting its file mtime as the fetch time.
-        if (entries == null && !diskCacheTried && cacheFile.isFile) {
-            // Once, not once per lookup: a cache that fails to parse leaves entries null, so the
-            // read and its warning used to repeat on every call for the life of the daemon. A
-            // successful fetch rewrites the file and fills entries, which retires this branch.
-            diskCacheTried = true
-            try {
-                val parsed = JSONObject(cacheFile.readText()).getJSONObject("entries")
-                entries = parsed
-                loadedAt = cacheFile.lastModified()
-                SystemLogger.info("RevocationList: loaded ${parsed.length()} entries from cache")
-            } catch (e: Exception) {
-                SystemLogger.warning("RevocationList: bad cache, ignoring", e)
+        // Nothing in memory yet — try the disk cache once under cacheLock, adopting its file
+        // mtime as the fetch time. A cache that fails to parse leaves entries null, so the read
+        // and its warning do not repeat on every lookup; a successful fetch rewrites the file and
+        // fills entries, retiring this branch.
+        synchronized(cacheLock) {
+            if (entries == null && !diskCacheTried && cacheFile.isFile) {
+                diskCacheTried = true
+                try {
+                    val parsed = JSONObject(cacheFile.readText()).getJSONObject("entries")
+                    entries = parsed
+                    loadedAt = cacheFile.lastModified()
+                    SystemLogger.info("RevocationList: loaded ${parsed.length()} entries from cache")
+                } catch (e: Exception) {
+                    SystemLogger.warning("RevocationList: bad cache, ignoring", e)
+                }
             }
         }
 
         val have = entries
-        val fresh = have != null && now - loadedAt < TTL_MS
+        val fresh = have != null && System.currentTimeMillis() - loadedAt < TTL_MS
         if (!fresh) {
-            if (have == null) {
-                // No data at all — block once (bounded), unless a recent failure is still holding
-                // us off. [forceRefresh] goes straight to fetchNow and ignores this.
-                if (SystemClock.elapsedRealtime() >= nextFetchAt) fetchNow()
-            } else {
-                refreshAsync() // stale — serve what we have, refresh behind the scenes
-            }
+            // Never block a KeyAdmin request thread on HTTP: android.googleapis.com retries every
+            // resolved IP sequentially (8s * N IPs = 64s+ observed on-device), exceeding the host's
+            // prctl timeout. Refresh asynchronously and return cached/null ("unknown") immediately.
+            refreshAsync()
         }
         return entries
     }
 
     /** Fetch synchronously and adopt the result; leaves any existing copy on failure. */
     private fun fetchNow() {
+        if (!fetching.compareAndSet(false, true)) return
         try {
             // A unique query defeats any edge/CDN cache — Google serves this list with a one-day
             // max-age, so a plain GET can return a copy hours stale (a real Age header seen in the
@@ -144,23 +145,22 @@ object RevocationList {
         } catch (e: Exception) {
             nextFetchAt = SystemClock.elapsedRealtime() + FAIL_BACKOFF_MS
             SystemLogger.warning("RevocationList: fetch failed (offline?)", e)
+        } finally {
+            fetching.set(false)
         }
     }
 
     private fun refreshAsync() {
-        if (refreshing) return
-        // The backoff covers this path too. A stale cache that cannot be refreshed is the common
-        // offline state — the cached list outlives the TTL long before the network comes back — and
-        // without the check every lookup spawned another thread to block on the connect timeout and
-        // fail. Async, so nothing stalled; it was a steady drip of threads and connections instead.
+        // The backoff covers missing-cache and stale-cache paths alike so an unreachable endpoint
+        // does not churn background threads and sockets on every lookup.
         if (SystemClock.elapsedRealtime() < nextFetchAt) return
-        refreshing = true
+        if (!refreshing.compareAndSet(false, true)) return
         Thread(
                 {
                     try {
                         fetchNow()
                     } finally {
-                        refreshing = false
+                        refreshing.set(false)
                     }
                 },
                 "teesim-revocation-refresh",

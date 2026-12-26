@@ -84,8 +84,8 @@ CI 环境固定使用 JDK 21、Android NDK `28.2.13676358`、CMake `3.22.1` 与 
 
 | 任务 | 命令 | 输出 / 作用 |
 | :--- | :--- | :--- |
-| Release 模块包 | `./gradlew zipRelease` | `out/PhaseTEE-1.1.0-Release.zip`（R8 压缩 `classes.dex`） |
-| Debug 模块包 | `./gradlew zipDebug` | `out/PhaseTEE-1.1.0-Debug.zip`（含完整 APK 与详细日志） |
+| Release 模块包 | `./gradlew zipRelease` | `out/PhaseTEE-1.1.1-Release.zip`（R8 压缩 `classes.dex`） |
+| Debug 模块包 | `./gradlew zipDebug` | `out/PhaseTEE-1.1.1-Debug.zip`（含完整 APK 与详细日志） |
 | Rust TA 静态检查 | `./rust/build.sh clippy` | 校验 `teesim-km` crate 的 cast 限制与类型检查 |
 | WebUI 语法检查 | `./gradlew checkWebrootJs` | 对所有 ES Module 执行 `node --input-type=module --check` |
 | WebUI 单元测试 | `node --test module/webroot/tests/domain.test.mjs` | 校验 i18n 词条一致性、配置校验与保存回滚逻辑 |

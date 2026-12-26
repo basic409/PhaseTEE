@@ -18,23 +18,58 @@ export function createHomeView(mount, ctx) {
   let keyboxes = [];
   let keyCount = 0;
   let keyboxInfo = null;
+  let inspectedKeybox = null;
+  let inspectingKeybox = null;
+  let loadSeq = 0;
+  let inspectSeq = 0;
 
-  async function load() {
-    const [st, cfgRes, kbs, db] = await Promise.all([
+  async function load(force = false) {
+    const seq = ++loadSeq;
+    if (mount.children.length === 0) {
+      mount.append(h("div", { class: "card empty-state", text: t("common.loading") }));
+    }
+    const [st, cfgRes, kbs] = await Promise.all([
       ctx.refreshStatus().catch(() => null),
       ctx.loadConfig().catch(() => null),
       keyboxIO.listKeyboxes().catch(() => []),
-      keyAdmin("keysDb").catch(() => ({ keys: [] })),
     ]);
+    if (seq !== loadSeq) return;
     status = st || status;
     config = cfgRes && cfgRes.ok ? cfgRes.config : config;
     keyboxes = Array.isArray(kbs) ? kbs : [];
-    keyCount = Array.isArray(db?.keys) ? db.keys.length : 0;
     const kbName = activeKeyboxName();
-    keyboxInfo = kbName && kbName !== "—"
-      ? await keyAdmin("keyboxInspect", { name: kbName }).catch(() => null)
-      : null;
+    if (kbName !== inspectedKeybox) keyboxInfo = null;
     render();
+
+    // Secondary probes run without blocking initial render, so a slow Keystore2 DB scan or
+    // keybox inspection (e.g. offline CRL lookup on older daemons) never leaves Home blank.
+    keyAdmin("keysDb")
+      .then((db) => {
+        if (seq !== loadSeq) return;
+        const nextCount = Array.isArray(db?.keys) ? db.keys.length : 0;
+        if (nextCount !== keyCount) {
+          keyCount = nextCount;
+          render();
+        }
+      })
+      .catch(() => {});
+
+    if (kbName && kbName !== "—" && (force || (kbName !== inspectedKeybox && kbName !== inspectingKeybox))) {
+      const myInspect = ++inspectSeq;
+      inspectingKeybox = kbName;
+      keyAdmin("keyboxInspect", { name: kbName })
+        .then((info) => {
+          if (myInspect !== inspectSeq) return;
+          inspectingKeybox = null;
+          if (!info || activeKeyboxName() !== kbName) return;
+          inspectedKeybox = kbName;
+          keyboxInfo = info;
+          render();
+        })
+        .catch(() => {
+          if (myInspect === inspectSeq) inspectingKeybox = null;
+        });
+    }
   }
 
   function activeKeyboxName() {
@@ -145,7 +180,7 @@ export function createHomeView(mount, ctx) {
           try {
             const r = await keyAdmin("rescan");
             toast(`${t("home.rescanned")} (${r?.uids ?? 0} UIDs)`);
-            await load();
+            await load(true);
           } catch (e) {
             toast(String(e.message || e));
           }

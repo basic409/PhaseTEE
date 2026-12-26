@@ -309,6 +309,7 @@ test("views mount and render without runtime errors", async () => {
   const homeMount = document.createElement("section");
   await createHomeView(homeMount, ctx).load();
   assert.ok(homeMount.children.length > 0, "home view should mount content");
+  await new Promise((r) => setTimeout(r, 15));
 
   const { createAppsView } = await import("../js/views/apps-view.js");
   const appsMount = document.createElement("section");
@@ -579,4 +580,99 @@ test("settings view stealth & StrongBox toggles persist config", async () => {
   await clickEl(sw2[1]);
   assert.equal(saved.length, 2);
   assert.equal(saved[1].stealth.timingModel, false);
+  // Drain fire-and-forget commitConfig/rescan callbacks before the next test replaces window.
+  await new Promise((r) => setTimeout(r, 15));
+});
+
+test("home view renders before slow keysDb/keyboxInspect and deduplicates inspect", async () => {
+  const sampleConfig = {
+    version: 1,
+    profiles: {
+      default: {
+        keybox: "keybox.xml",
+        mode: "patch",
+        apps: ["com.example.selected"],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const { El, byId } = makeDomEnv({ ok: true, apps: [] }, sampleConfig);
+  byId.set("toast", new El("div"));
+
+  let inspectCalls = 0;
+  let finishInspect = null;
+  const pendingKeysDb = [];
+  const flushKeysDb = () => {
+    while (pendingKeysDb.length > 0) pendingKeysDb.shift()();
+  };
+  const originalExec = globalThis.window.ksu.exec;
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    if (cmd.includes("/keybox/inspect")) {
+      inspectCalls++;
+      finishInspect = () => globalThis.window[cb](0, JSON.stringify({
+        ok: true,
+        provisioningVerifiedBootState: "orange",
+      }), "");
+      return;
+    }
+    if (cmd.includes("/keys/db")) {
+      pendingKeysDb.push(() => globalThis.window[cb](0, JSON.stringify({
+        ok: true,
+        keys: [{ id: "1" }, { id: "2" }],
+      }), ""));
+      return;
+    }
+    if (cmd.includes("*.xml")) {
+      setTimeout(() => globalThis.window[cb](0, "keybox.xml\n", ""), 1);
+      return;
+    }
+    originalExec(cmd, _opt, cb);
+  };
+
+  const ctx = {
+    refreshStatus: async () => ({ daemonRunning: true, hookActive: true, hook: "keymint" }),
+    loadConfig: async () => ({ ok: true, config: sampleConfig }),
+    openApps() {},
+    openKeysSheet() {},
+    openLogsSheet() {},
+    openKeyboxImport() {},
+    openKeyboxInspect() {},
+  };
+
+  const { createHomeView } = await import("../js/views/home-view.js");
+  const mount = document.createElement("section");
+  const view = createHomeView(mount, ctx);
+  await view.load();
+  assert.equal(mount.children.length, 3, "home view should render cards immediately");
+  assert.ok(!findEl(mount, (el) => String(el.textContent || "").includes("orange")), "banner absent before inspect completes");
+
+  // Re-entering Home while keyboxInspect is still in flight must not spawn a duplicate call.
+  await view.load();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(inspectCalls, 1, "in-flight keyboxInspect should be deduplicated");
+  assert.ok(pendingKeysDb.length >= 1, "keysDb request should be in flight");
+  assert.ok(typeof finishInspect === "function", "keyboxInspect request should be in flight");
+
+  flushKeysDb();
+  finishInspect();
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(findEl(mount, (el) => el.textContent === "2"), "key count should update asynchronously");
+  assert.ok(findEl(mount, (el) => String(el.textContent || "").includes("orange")), "RKP warning banner should appear after inspect completes");
+
+  // Re-entering Home after a successful inspect skips redundant keyboxInspect; force=true re-runs it.
+  finishInspect = null;
+  await view.load();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(inspectCalls, 1, "cached keyboxInspect should not re-run on tab re-entry");
+  flushKeysDb();
+  await new Promise((r) => setTimeout(r, 10));
+
+  finishInspect = null;
+  await view.load(true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(inspectCalls, 2, "force=true should re-run keyboxInspect");
+  flushKeysDb();
+  if (finishInspect) finishInspect();
+  await new Promise((r) => setTimeout(r, 15));
+  globalThis.window.ksu.exec = originalExec;
 });

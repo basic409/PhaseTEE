@@ -2,6 +2,9 @@
 
 修复与改进：
 
+- **修复密钥管理批量删除提示「已删除 0 个密钥」**
+  - 根因：keystore2 的 `keyentry.id` 是随机 64 位整数，WebUI 以字符串无损回传；守护进程解析请求体时却使用 `JSONArray.optLong()`，Android 的 `JSON.toLong(String)` 经 `Double.parseDouble` 舍入超过 2^53 的 id，导致删除时匹配不到任何数据库行。
+  - 改为对字符串 id 直接精确解析为 `Long`（`toLongOrNull()`），批量删除恢复生效。
 - **修复「自动纳入新安装应用」不生效**
   - 根因：守护进程没有包变更触发，`autoIncludeNewApps` 只在启动、配置变更或手动刷新时重新解析，安装新应用后不会自动生效；WebUI 也不展示自动纳入的应用。
   - 新增 `PackageWatch` 守护线程：仅在启用自动纳入时每 3 秒比较各 Android 用户的已安装包集合，检测到安装/卸载即调用 `resolveAndPush()`；每次解析枚举前记录参考集合，避免解析与安装竞态漏报；空枚举等瞬时失败不会误触发。

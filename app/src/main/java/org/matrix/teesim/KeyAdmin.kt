@@ -584,7 +584,21 @@ object KeyAdmin {
                 val arr = obj?.optJSONArray("ids")
                 if (arr != null) {
                     val parts = ArrayList<String>(arr.length())
-                    for (i in 0 until arr.length()) parts.add(arr.optLong(i).toString())
+                    for (i in 0 until arr.length()) {
+                        // keyentry.id is a random 64-bit value the WebUI carries as a JSON string
+                        // (a JS Number cannot hold it exactly). Parse strings with
+                        // Long.toLongOrNull: JSONArray.optLong() coerces a String via
+                        // Double.parseDouble, which rounds any id past 2^53 — so the id would no
+                        // longer match the row and the delete would report 0 removed.
+                        val v = arr.opt(i)
+                        val id =
+                            when (v) {
+                                is Number -> v.toLong()
+                                is String -> v.trim().toLongOrNull()
+                                else -> null
+                            }
+                        if (id != null) parts.add(id.toString())
+                    }
                     raw = parts.joinToString(",")
                 }
             } else {

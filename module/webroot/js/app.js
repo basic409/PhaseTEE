@@ -1,4 +1,4 @@
-// PhaseTEE v1.1.1 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
+// PhaseTEE v1.1.2 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
 import { t, setLang, getLang, applyI18n } from "./i18n.js";
 import { h } from "./ui.js";
 import { getStatus } from "./data/status.js";

@@ -25,8 +25,25 @@ const PROVISIONING_EXT_OID: ObjectIdentifier =
 struct AlgoInfo {
     key: KeyMaterial,
     chain: Vec<keymint::Certificate>,
+    /// True when the chain carries an RKP `provisioningInfo` whose verified boot state is not green
+    /// (or cannot be read). That state is covered by Google's signature on the keybox certificate,
+    /// so it is a property of the material and can only be avoided by choosing another chain.
     non_green_rkp: bool,
+    /// What the chain's `provisioningInfo` states, for selection and the load-time audit log.
+    provisioning: ProvisioningState,
     is_strongbox: bool,
+    is_ec: bool,
+}
+
+/// RKP provisioning state carried by a keybox certificate chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ProvisioningState {
+    /// No `provisioningInfo` extension anywhere in the chain: a factory/batch keybox.
+    None,
+    /// RKP `provisioningInfo` present and every occurrence reports verified_boot_state=green.
+    Green,
+    /// RKP `provisioningInfo` reports a non-green state (orange/yellow/red) or cannot be decoded.
+    NonGreen(String),
 }
 
 /// Signing information for the asymmetric key types we attest with. Each algorithm is optional; a
@@ -35,31 +52,47 @@ struct AlgoInfo {
 pub struct CertSignInfo {
     rsa: Option<AlgoInfo>,
     ec: Option<AlgoInfo>,
+    /// The security level this instance attests for; same-level chains outrank cleaner mismatched ones.
+    prefer_strongbox: bool,
 }
 
 impl CertSignInfo {
-    /// Choose the batch key for an attested key, preferring the matching algorithm (`prefer_ec`) and
-    /// falling back to the other key when the keybox lacks the preferred one. Returns the key info
-    /// plus whether the chosen key is EC, so callers stamp the signature fields for the key that
-    /// actually signs rather than the key being attested. `new` guarantees at least one key exists,
-    /// so the fallback is always present.
+    /// Choose the batch key for an attested key. Candidates are ranked by, in order of weight:
+    ///
+    /// 1. **security level match** — a StrongBox chain for a StrongBox TA, a TEE chain for a TEE TA.
+    ///    A level-mismatched issuer is a deterministic contradiction between the issuer certificate
+    ///    and the leaf's `attestationSecurityLevel`, so it outranks everything else.
+    /// 2. **provisioning cleanliness** — a factory chain (no `provisioningInfo`) or a green RKP chain
+    ///    over a non-green RKP chain (orange/yellow/red). A non-green state is fixed inside Google's
+    ///    signed keybox certificate and is reported by detectors as an abnormal issuance state, so a
+    ///    clean chain of the other algorithm is preferred when both target the same level.
+    /// 3. **algorithm match** — EC for an EC-hinted key, RSA for an RSA-hinted one.
+    ///
+    /// Returns the key info plus whether the chosen key is EC, so callers stamp the signature fields
+    /// for the key that actually signs rather than the key being attested. `new` guarantees at least
+    /// one key exists, so a candidate is always present.
     fn pick(&self, prefer_ec: bool) -> (&AlgoInfo, bool) {
-        if let (Some(ec), Some(rsa)) = (&self.ec, &self.rsa) {
-            if prefer_ec && ec.non_green_rkp && !rsa.non_green_rkp {
-                return (rsa, false);
-            }
-            if !prefer_ec && rsa.non_green_rkp && !ec.non_green_rkp {
-                return (ec, true);
+        fn rank(a: &AlgoInfo, is_ec: bool, prefer_strongbox: bool, prefer_ec: bool) -> i32 {
+            let level = if a.is_strongbox == prefer_strongbox { 100 } else { 0 };
+            let clean = if a.non_green_rkp { 0 } else { 10 };
+            let algo = if is_ec == prefer_ec { 1 } else { 0 };
+            level + clean + algo
+        }
+        let mut best: Option<&AlgoInfo> = None;
+        for a in [self.ec.as_ref(), self.rsa.as_ref()].into_iter().flatten() {
+            let better = match best {
+                None => true,
+                Some(b) => {
+                    rank(a, a.is_ec, self.prefer_strongbox, prefer_ec)
+                        > rank(b, b.is_ec, self.prefer_strongbox, prefer_ec)
+                }
+            };
+            if better {
+                best = Some(a);
             }
         }
-        let (primary, other) = if prefer_ec { (&self.ec, &self.rsa) } else { (&self.rsa, &self.ec) };
-        match primary {
-            Some(a) => (a, prefer_ec),
-            None => (
-                other.as_ref().expect("keybox has at least one signing key"),
-                !prefer_ec,
-            ),
-        }
+        let a = best.expect("keybox has at least one signing key");
+        (a, a.is_ec)
     }
 
     /// The batch signing key, its keybox certificate chain, and whether that key is EC. `prefer_ec`
@@ -113,9 +146,10 @@ impl CertSignInfo {
                     continue;
                 }
             };
-            // Score: clean RKP chain (+2) + matching StrongBox/TEE level (+1).
-            let score = (if info.non_green_rkp { 0 } else { 2 })
-                + (if info.is_strongbox == prefer_strongbox { 1 } else { 0 });
+            // Within one algorithm the level match dominates (+100) and a clean provisioning state
+            // adds +10; `pick` applies the same ranking across algorithms with an algorithm bonus.
+            let score = (if info.is_strongbox == prefer_strongbox { 100 } else { 0 })
+                + (if info.non_green_rkp { 0 } else { 10 });
             if is_rsa {
                 if rsa.is_none() || score >= rsa_score {
                     rsa_score = score;
@@ -134,7 +168,7 @@ impl CertSignInfo {
             );
         }
 
-        let info = CertSignInfo { rsa, ec };
+        let info = CertSignInfo { rsa, ec, prefer_strongbox };
         // Every profile builds one TA per security level from the same keybox, so the chain is
         // described once per distinct keybox rather than once per TA.
         static LAST_LOGGED: std::sync::Mutex<u64> = std::sync::Mutex::new(0);
@@ -142,7 +176,7 @@ impl CertSignInfo {
         let first = LAST_LOGGED.lock().map(|mut last| std::mem::replace(&mut *last, digest) != digest);
         if first.unwrap_or(true) {
             log::info!(
-                "CertSignInfo::new: keybox parsed (sb={}, rsa={}, ec={}, rsa_sb={}, ec_sb={}, rsa_non_green_rkp={}, ec_non_green_rkp={}) id={digest:016x}",
+                "CertSignInfo::new: keybox parsed (sb={}, rsa={}, ec={}, rsa_sb={}, ec_sb={}, rsa_non_green_rkp={}, ec_non_green_rkp={}, rsa_provisioning={:?}, ec_provisioning={:?}) id={digest:016x}",
                 prefer_strongbox,
                 info.rsa.is_some(),
                 info.ec.is_some(),
@@ -150,7 +184,18 @@ impl CertSignInfo {
                 info.ec.as_ref().is_some_and(|a| a.is_strongbox),
                 info.rsa.as_ref().is_some_and(|a| a.non_green_rkp),
                 info.ec.as_ref().is_some_and(|a| a.non_green_rkp),
+                info.rsa.as_ref().map(|a| &a.provisioning),
+                info.ec.as_ref().map(|a| &a.provisioning),
             );
+            for (label, candidate) in [("RSA", &info.rsa), ("EC", &info.ec)] {
+                if let Some(a) = candidate {
+                    if let ProvisioningState::NonGreen(state) = &a.provisioning {
+                        log::warn!(
+                            "CertSignInfo: selected {label} chain carries RKP provisioningInfo with verified_boot_state={state}; that state is sealed by Google's signature on the keybox certificate and cannot be rewritten. Detectors flag it as an abnormal issuance state. Prefer a green RKP or factory keybox; when one keybox offers several chains, the cleanest same-level chain is chosen automatically."
+                        );
+                    }
+                }
+            }
             if let Some(a) = &info.rsa {
                 crate::resign::log_chain("keybox RSA chain", &a.chain);
             }
@@ -189,6 +234,7 @@ fn parse_algo(node: roxmltree::Node, algo: SigningAlgorithm) -> Result<AlgoInfo,
         return Err(format!("{name}: expected at least 2 certificates, found {}", chain.len()));
     }
 
+    let is_ec = matches!(algo, SigningAlgorithm::Ec);
     let key = match algo {
         SigningAlgorithm::Rsa => {
             if let Some(pkcs1) = unwrap_pkcs8_octets(&key_der, RSA_ENCRYPTION_OID) {
@@ -210,9 +256,17 @@ fn parse_algo(node: roxmltree::Node, algo: SigningAlgorithm) -> Result<AlgoInfo,
         }
     };
 
-    let non_green_rkp = chain_has_non_green_rkp(&chain);
+    let provisioning = chain_provisioning_state(&chain);
+    let non_green_rkp = matches!(&provisioning, ProvisioningState::NonGreen(_));
     let is_strongbox = chain_is_strongbox(&chain);
-    Ok(AlgoInfo { key, chain, non_green_rkp, is_strongbox })
+    Ok(AlgoInfo {
+        key,
+        chain,
+        non_green_rkp,
+        provisioning,
+        is_strongbox,
+        is_ec,
+    })
 }
 
 const RSA_ENCRYPTION_OID: [u8; 9] = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
@@ -321,9 +375,16 @@ fn chain_is_strongbox(chain: &[keymint::Certificate]) -> bool {
     false
 }
 
-/// True when any certificate in the chain carries an RKP provisioningInfo extension whose
-/// top-level CBOR `key 8` (verified boot state) is present and not `"green"`.
-fn chain_has_non_green_rkp(chain: &[keymint::Certificate]) -> bool {
+/// Classify the RKP provisioning state stated by any certificate in the chain.
+///
+/// A factory/batch chain carries no `provisioningInfo` extension at all (`None`). An RKP chain's
+/// provisioning certificate carries OID 1.3.6.1.4.1.11129.2.1.30, a CBOR map whose key 8 is the
+/// verified boot state recorded by Google's RKP server when the key was provisioned (`green`,
+/// `yellow`, `orange`, `red`). Only an explicit `green` is clean. A provisioningInfo whose state
+/// cannot be decoded is treated as non-green too: an unreadable state is not evidence of a clean
+/// one, and a detector parsing the same extension may well succeed where this parser did not.
+fn chain_provisioning_state(chain: &[keymint::Certificate]) -> ProvisioningState {
+    let mut saw_provisioning = false;
     for cert in chain {
         let Ok(parsed) = Certificate::from_der(&cert.encoded_certificate) else {
             continue;
@@ -333,15 +394,20 @@ fn chain_has_non_green_rkp(chain: &[keymint::Certificate]) -> bool {
         };
         for ext in exts.iter() {
             if ext.extn_id == PROVISIONING_EXT_OID {
-                if let Some(state) = cbor_provisioning_vb_state(ext.extn_value.as_bytes()) {
-                    if !state.eq_ignore_ascii_case("green") {
-                        return true;
-                    }
+                saw_provisioning = true;
+                match cbor_provisioning_vb_state(ext.extn_value.as_bytes()) {
+                    Some(state) if state.eq_ignore_ascii_case("green") => {}
+                    Some(state) => return ProvisioningState::NonGreen(state.to_string()),
+                    None => return ProvisioningState::NonGreen("unreadable".to_string()),
                 }
             }
         }
     }
-    false
+    if saw_provisioning {
+        ProvisioningState::Green
+    } else {
+        ProvisioningState::None
+    }
 }
 
 fn cbor_read_arg(bytes: &[u8], pos: &mut usize, info: u8) -> Option<u64> {

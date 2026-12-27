@@ -9,8 +9,8 @@ import java.io.File
  * the only place that decides what the default is. Two sources answer, in order:
  *
  * 1. the keybox the profile signs with, when it is an RKP keybox that records the device it was
- *    provisioned for — its verified boot hash, its manufacturer, and the build fingerprint, which
- *    spells out the brand, product and device names;
+ *    provisioned for — its manufacturer, and a build fingerprint when one is present, which spells
+ *    out the brand, product and device names;
  * 2. the harvest, which is this device: the value the real TEE attested, or the one the daemon read
  *    from the OS when the attested leaf carried none.
  *
@@ -60,31 +60,17 @@ object ProfileDefaults {
     fun from(stated: KeyboxDetail.Provisioning?, harvest: Harvester.Record): Map<String, Default> =
         buildMap {
             for (field in FIELDS) {
-                val fromKeybox =
-                    when {
-                        field == "verifiedBootHash" -> stated?.bootHash?.toHex()
-                        field in KEYBOX_IDS -> stated?.ids?.get(field)
-                        else -> null
-                    }
+                val fromKeybox = if (field in KEYBOX_IDS) stated?.ids?.get(field) else null
                 val value =
                     when {
-                        field == "verifiedBootHash" -> {
-                            // Prefer the live device harvest hash over the keybox's provisioned hash so
-                            // attested RootOfTrust matches runtime ro.boot.vbmeta.digest; fall back to
-                            // the keybox only when the harvest has no valid non-zero hash.
-                            val live = harvest.effectiveBootHash().toHex()
-                            if (live.length == 64 && live.any { c -> c != '0' }) {
-                                put(field, Default(live, false))
-                                continue
-                            }
-                            fromKeybox ?: live
-                        }
+                        // verifiedBootHash is attestation-only and must agree with the live
+                        // ro.boot.vbmeta.digest the daemon reflects. An RKP provisioningInfo carries
+                        // no verified-boot hash the module may reuse (its key 5 is opaque build
+                        // metadata), so this default is always the harvest's effective hash; a
+                        // profile may still override it explicitly.
+                        field == "verifiedBootHash" -> harvest.effectiveBootHash().toHex()
                         fromKeybox != null -> fromKeybox
-                        else ->
-                            when (field) {
-                                "verifiedBootHash" -> harvest.effectiveBootHash().toHex()
-                                else -> harvest.effective(field)
-                            }
+                        else -> harvest.effective(field)
                     }
                 if (value.isNotBlank()) put(field, Default(value, fromKeybox != null))
             }
@@ -98,9 +84,9 @@ object ProfileDefaults {
         own(p, field).ifBlank { defaults[field]?.value ?: "" }
 
     /**
-     * The verified boot hash profile [p] attests: its own spoof, else the keybox's, else this
-     * device's. Always 32 real bytes — the harvest's own fallback guarantees the last of those is
-     * never the all-zero value an unlocked bootloader reports.
+     * The verified boot hash profile [p] attests: its own spoof, else this device's effective
+     * harvested hash. Always 32 real bytes — the harvest's own fallback guarantees the last of those
+     * is never the all-zero value an unlocked bootloader reports.
      */
     fun bootHash(p: ConfigStore.ProfileConfig, harvest: Harvester.Record): ByteArray =
         bootHash(p, harvest, of(p.keybox, harvest))

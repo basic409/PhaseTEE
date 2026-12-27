@@ -317,6 +317,9 @@ button, input, textarea, select { font: inherit; color: inherit; }
   color: transparent; font-size: 13px; font-weight: 800; transition: all 0.15s;
 }
 .app-row.selected .app-check { background: var(--ok); border-color: var(--ok); color: #ffffff; }
+.app-row.auto-included { border-color: var(--accent); background: var(--accent-soft); }
+.app-row.auto-included .app-check { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+.auto-badge { margin-left: 6px; white-space: nowrap; }
 
 /* Floating save bar */
 .save-bar {

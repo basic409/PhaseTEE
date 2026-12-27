@@ -53,8 +53,8 @@ import org.json.JSONObject
  * explicitUids:[..], autoUids:[..]} ] } (what the last push actually targets, per profile; the only
  * place auto-included uids are visible, since the rule needs the root-only known_packages.json
  * baseline. Empty profiles[] with epoch 0 before the first push) POST /rescan -> { ok, uids }
- * (re-resolve against the live device and re-push; how a newly installed app is discovered, there
- * being no package watcher) GET /rkp -> { ok, deleted:{ prop:value } } (the user's RKP-only delete
+ * (re-resolve against the live device and re-push; the manual refresh alongside PackageWatch's
+ * automatic package-change polling) GET /rkp -> { ok, deleted:{ prop:value } } (the user's RKP-only delete
  * intents, for the Restore control) POST /rkp/delete?name=P and POST /rkp/restore?name=P -> { ok,
  * name, action } (delete one RKP-only prop + persist the intent, or restore it + clear the intent,
  * atomically; name must be a known knob) GET /packages -> { ok, firstAppUid, apps:[ {uid,
@@ -99,10 +99,10 @@ object KeyAdmin {
 
     /**
      * Set by [App] to its resolve-and-push, and invoked by `POST /rescan` — the WebUI's
-     * pull-to-refresh on the Profiles screen. This is what makes app discovery work without a
-     * package observer: the re-resolve re-reads the live installed-app set, so a profile that
-     * auto-includes new apps picks up anything installed since the last one. Returns the number of
-     * caller uids the new push targets, or -1 if there was no valid config to push.
+     * pull-to-refresh on the Profiles screen. PackageWatch also calls App.resolveAndPush on package
+     * changes while auto-include is armed; this hook is the immediate user-driven re-resolve that
+     * re-reads the live installed-app set on demand. Returns the number of caller uids the new push
+     * targets, or -1 if there was no valid config to push.
      */
     @Volatile var onRescan: (() -> Int)? = null
 
@@ -738,8 +738,8 @@ object KeyAdmin {
     }
 
     /**
-     * Re-resolve the config against the live device and push it — the lazy half of app discovery,
-     * run when the user pulls the Profiles screen down. Everything expensive already happens inside
+     * Re-resolve the config against the live device and push it — the on-demand half of app
+     * discovery, run when the user saves or pulls the Profiles screen down. Everything expensive already happens inside
      * [App.resolveAndPush] (config re-read, package enumeration, push, re-attest on the ack), so
      * this only reports the resulting target count for the WebUI's toast.
      */

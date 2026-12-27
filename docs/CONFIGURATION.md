@@ -28,7 +28,7 @@
 | `imei` / `imei2` / `meid` | `string` | `""` | ID 证明字段；留空默认声明本机/策略采集值 |
 | `verifiedBootHash` | `string` | `""` | 64 位十六进制 SHA-256（不能全零）；留空优先使用设备实时采集的 `ro.boot.vbmeta.digest` |
 | `apps` | `string[]` | `[]` | 目标应用条目列表（见下方格式表），允许为空方案（不参与路由） |
-| `autoIncludeNewApps` | `boolean` | `false` | 自动纳入基线之后新安装的用户应用（全配置最多一个方案开启） |
+| `autoIncludeNewApps` | `boolean` | `false` | 自动纳入基线之后新安装的用户应用（全配置最多一个方案开启）；守护进程 `PackageWatch` 会持续监视包变化并自动重新解析，新装应用通常数秒内生效，WebUI 以「自动纳入」徽标显示 |
 
 ### `apps[]` 支持的条目格式
 

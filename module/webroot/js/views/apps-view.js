@@ -45,8 +45,23 @@ export function createAppsView(mount, ctx) {
   let filter = "all";
   let query = "";
   let selected = new Set();
+  // uids the daemon's last resolved snapshot reports as auto-included for the active profile
+  // (Scope.autoUids). They are targeted without being written into apps[], so the picker shows
+  // them as an "auto" state rather than as explicit selections.
+  let autoUids = new Set();
+  let scopeProfiles = [];
   let dirty = false;
   let saving = false;
+
+  function applyScope(scopeRes) {
+    scopeProfiles = Array.isArray(scopeRes?.profiles) ? scopeRes.profiles : [];
+    syncAutoUids();
+  }
+
+  function syncAutoUids() {
+    const p = scopeProfiles.find((x) => x && x.id === activeProfile);
+    autoUids = new Set(Array.isArray(p?.autoUids) ? p.autoUids : []);
+  }
 
   async function load() {
     if (apps.length === 0) {
@@ -65,8 +80,12 @@ export function createAppsView(mount, ctx) {
       activeProfile = config.profiles.default ? "default" : Object.keys(config.profiles)[0] || "default";
     }
     syncSelectedFromProfile();
-    const res = await keyAdmin("packages").catch(() => ({ apps: [] }));
+    const [res, scopeRes] = await Promise.all([
+      keyAdmin("packages").catch(() => ({ apps: [] })),
+      keyAdmin("scope").catch(() => null),
+    ]);
     apps = Array.isArray(res?.apps) ? res.apps : [];
+    applyScope(scopeRes);
     dirty = false;
     render();
   }
@@ -93,6 +112,7 @@ export function createAppsView(mount, ctx) {
           if (dirty && !confirm(t("apps.discard") + "?")) return;
           activeProfile = name;
           syncSelectedFromProfile();
+          syncAutoUids();
           render();
         },
       }));
@@ -222,7 +242,7 @@ export function createAppsView(mount, ctx) {
       return apps.filter((a) => {
         const pkgs = Array.isArray(a.packages) ? a.packages : [];
         const tokens = tokensForRow(a);
-        if (filter === "selected" && !tokens.some((tk) => selected.has(tk))) return false;
+        if (filter === "selected" && !tokens.some((tk) => selected.has(tk)) && !autoUids.has(a.uid)) return false;
         if (filter === "user" && a.system) return false;
         if (filter === "system" && !a.system) return false;
         if (!q) return true;
@@ -253,7 +273,7 @@ export function createAppsView(mount, ctx) {
       }
 
       const rankOf = (app) => {
-        if (isRowSelected(app)) return 0;
+        if (isRowSelected(app) || autoUids.has(app.uid)) return 0;
         return app.system ? 2 : 1;
       };
       rows.sort((a, b) => {
@@ -271,6 +291,7 @@ export function createAppsView(mount, ctx) {
         const tokens = tokensForRow(app);
         const label = app.label || pkg;
         const isSel = isRowSelected(app);
+        const isAuto = !isSel && autoUids.has(app.uid);
 
         const img = h("img", { alt: "", loading: "lazy" });
         img.dataset.iconPkg = pkg;
@@ -304,11 +325,12 @@ export function createAppsView(mount, ctx) {
         const check = h("span", { class: "app-check", text: "✓" });
         const row = h(
           "div",
-          { class: "app-row" + (isSel ? " selected" : "") },
+          { class: "app-row" + (isSel ? " selected" : isAuto ? " auto-included" : "") },
           iconBox,
           h("div", { class: "app-info" },
             h("div", { class: "app-name-row" },
               h("span", { class: "app-label", text: label }),
+              isAuto ? h("span", { class: "badge badge-accent auto-badge", text: t("apps.auto_badge") }) : null,
               app.system ? h("span", { class: "badge", text: "SYS" }) : null,
             ),
             h("span", { class: "app-pkg", text: `${pkg} · uid ${app.uid ?? "-"}` }),
@@ -500,6 +522,10 @@ export function createAppsView(mount, ctx) {
         }
         if (rescanError) toast(t("apps.rescan_failed", { error: rescanError }));
         else toast(t("apps.saved"));
+        // Pick up the freshly published scope so auto-included apps show immediately.
+        try {
+          applyScope(await keyAdmin("scope"));
+        } catch (_) { /* keep the previous auto set; the next load refreshes it */ }
         render();
       } catch (err) {
         toast(t("apps.save_failed", { error: err && err.message ? err.message : String(err || "Save failed") }));

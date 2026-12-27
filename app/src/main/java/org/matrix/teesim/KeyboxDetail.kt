@@ -134,8 +134,8 @@ object KeyboxDetail {
             4L to "validated attested entity",
             // Read: the (verdict, subject) pairs below, which name what was checked about the
             // device at provisioning.
-            5L to "validated attributes",
-            7L to "patch level",
+            5L to "build metadata",
+            7L to "build date",
             8L to "verified boot state",
         )
 
@@ -148,9 +148,8 @@ object KeyboxDetail {
      */
     private val PROVISIONING_SUBFIELDS =
         mapOf(
-            1L to "verified boot verdict",
-            2L to "verified boot hash",
-            3L to "build verdict",
+            1L to "build verdict",
+            2L to "build metadata hash",
             4L to "build fingerprint",
             6L to "device type",
         )
@@ -311,15 +310,17 @@ object KeyboxDetail {
 
     /**
      * What an RKP keybox states about the device it was provisioned for, in the fields the module
-     * can be consistent with: the verified boot hash its issuer recorded, the manufacturer, and the
-     * build fingerprint. Every field is optional — a factory keybox carries no provisioningInfo at
-     * all, and an issuance that was refused carries the verdict without the value it was passed on.
+     * can be consistent with: the manufacturer, a build fingerprint when present, and the verified
+     * boot state recorded at provisioning. Every field is optional — a factory keybox carries no
+     * provisioningInfo at all, and an issuance that was refused carries the verdict without the
+     * value it was passed on. The map carries no verified-boot hash the module may attest: key 5 is
+     * opaque build metadata (verdict, a build hash, device type) whose nested schema Google leaves
+     * undocumented, so it is displayed but never reused as a RootOfTrust field.
      *
      * [ids] is what the fingerprint spells out, keyed by the same field names a profile and the
      * harvest use, so a caller resolving a device id reads it the same way it reads the others.
      */
     data class Provisioning(
-        val bootHash: ByteArray?,
         val manufacturer: String?,
         val fingerprint: String?,
         val verifiedBootState: String? = null,
@@ -343,23 +344,19 @@ object KeyboxDetail {
         }
 
         /** Whether this statement is empty, which is what a keybox stating nothing parses to. */
-        fun isEmpty() = bootHash == null && ids.isEmpty() && verifiedBootState == null && !isRkp
+        fun isEmpty() = ids.isEmpty() && verifiedBootState == null && !isRkp
 
-        // ByteArray in a data class compares by identity; these are compared field-wise when a
-        // caller decides whether anything changed.
+        // Compared field-wise when a caller decides whether anything changed.
         override fun equals(other: Any?): Boolean =
             other is Provisioning &&
                 manufacturer == other.manufacturer &&
                 fingerprint == other.fingerprint &&
                 verifiedBootState == other.verifiedBootState &&
                 isRkp == other.isRkp &&
-                hasValidatedEntity == other.hasValidatedEntity &&
-                (bootHash?.contentEquals(other.bootHash ?: ByteArray(0))
-                    ?: (other.bootHash == null))
+                hasValidatedEntity == other.hasValidatedEntity
 
         override fun hashCode(): Int =
-            31 * (31 * (31 * (31 * (31 * (bootHash?.contentHashCode() ?: 0) + manufacturer.hashCode()) +
-                    fingerprint.hashCode()) +
+            31 * (31 * (31 * (31 * manufacturer.hashCode() + fingerprint.hashCode()) +
                 verifiedBootState.hashCode()) +
                 isRkp.hashCode()) +
                 hasValidatedEntity.hashCode()
@@ -376,22 +373,14 @@ object KeyboxDetail {
             val raw = extensionOctets(cert, OID_PROVISIONING) ?: continue
             val decoded = Cbor.decode(raw) as? Map<*, *> ?: continue
             val device = decoded[5L] as? Map<*, *>
-            // 5.2 is the hash as 64 lowercase hex characters; anything else, all zeros included,
-            // is not one.
-            val hash =
-                (device?.get(2L) as? String)
-                    ?.takeIf { HEX64.matches(it) && it.any { c -> c != '0' } }
-                    ?.let { hex ->
-                        ByteArray(32) { i -> hex.substring(i * 2, i * 2 + 2).toInt(16).toByte() }
-                    }
             val manufacturer = (decoded[3L] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             // 5.4 is the build fingerprint the issuance was passed on. A refusal carries 5.3, the
             // verdict, with no fingerprint under it, so this is absent exactly when there is no
             // build the issuer vouched for.
             val fingerprint = (device?.get(4L) as? String)?.trim()?.takeIf { it.isNotEmpty() }
             // Top-level key 8 is the RKP verified boot state (green/yellow/orange/red).
-            // Key 5.1 inside `validated attributes` is the boot verdict (APPROVED/REJECTED),
-            // not vb_state; only fall back to it when it is an actual boot color token.
+            // Key 5.1 inside `build metadata` is the build verdict (APPROVED/...), not vb_state;
+            // only fall back to it when it is an actual boot color token.
             val topVbState =
                 (decoded[8L] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             val subVbState =
@@ -401,7 +390,6 @@ object KeyboxDetail {
             val vbState = topVbState ?: subVbState
             val stated =
                 Provisioning(
-                    bootHash = hash,
                     manufacturer = manufacturer,
                     fingerprint = fingerprint,
                     verifiedBootState = vbState,
@@ -412,8 +400,6 @@ object KeyboxDetail {
         }
         return null
     }
-
-    private val HEX64 = Regex("^[0-9a-f]{64}$")
 
     /**
      * provisioningInfo as the inspector shows it: every key the map carries, nested maps kept

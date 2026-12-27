@@ -18,7 +18,7 @@ PhaseTEE 选择 **驻留在原生 `/system/bin/keystore2` 进程内做 Binder �
 | `keystore/` | C++20 | Android 10–11 旧版 `keystore` 守护进程适配层（`libteesim_keystore.so`） |
 | `common/` | C++20 | 控制通道协议与 JSON 解析（`control.cpp`）、日志上下文（`log_context.cpp`）、脱敏（`redact.cpp`） |
 | `injector/` | C++20 | ptrace 远程注入器 `inject`：优先通过 Unix Socket `SCM_RIGHTS` 传递 memfd FD 配合 `android_dlopen_ext` 加载，失败回退暂存拷贝；附带 WebUI 连接工具 `teesim-uds` |
-| `app/src/main/java/org/matrix/teesim/` | Kotlin | 以 `app_process` 运行的控制守护（`App`、`Control`），负责采集 Harvest、解析作用域（`Scope` / `Resolver`）、推送配置、重签存量证书（`ReAttest`）、RKP 属性维护、密钥管理与离线 WebUI 桥接 API（`KeyAdmin`） |
+| `app/src/main/java/org/matrix/teesim/` | Kotlin | 以 `app_process` 运行的控制守护（`App`、`Control`），负责采集 Harvest、解析作用域（`Scope` / `Resolver`）、推送配置、重签存量证书（`ReAttest`）、RKP 属性维护、包变更监视（`PackageWatch`，自动纳入新装应用）、密钥管理与离线 WebUI 桥接 API（`KeyAdmin`） |
 | `logcat/` | C | 原生 `liblog` 日志读取器（`libteesim_logcat.so`），按 PID 和标签过滤日志供 WebUI 实时显示 |
 | `module/` | Shell + Web 原生 ES Module | PhaseRoot 清单（`module.prop`）、守护与生命周期脚本（`supervise.sh`、`stage.sh`、`daemon`）、默认配置与纯离线 WebUI（`webroot/`） |
 

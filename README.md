@@ -5,7 +5,7 @@
 **面向 PhaseRoot 的进程内 KeyMint / Keystore2 证明代理模块**
 
 基于嵌入式 Rust `kmr-ta` 参考 TA 与 Binder 事务拦截，支持 X.509 证书链重签、多 Keybox 策略隔离与纯离线 WebUI 管理。  
-下游维护自 [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)（`dev` `83f75fc`）。
+基于 [JingMatrix/TEESimulator](https://github.com/JingMatrix/TEESimulator)（TEES）下游维护。
 
 ![Release](https://img.shields.io/github/v/release/basic409/PhaseTEE?label=Release&color=059669)
 ![Build](https://img.shields.io/github/actions/workflow/status/basic409/PhaseTEE/build.yml?branch=main&label=CI)
@@ -25,9 +25,9 @@
 | :--- | :--- | :--- |
 | **KeyMint / Keystore2 代理** | 双模式支持 | 在 `keystore2` 进程内拦截 KeyMint 事务；支持 Android 10–16（KeyMint HAL 与 legacy Keystore） |
 | **StrongBox 策略** | 双 Keybox / 原生回退 | 支持独立 `keyboxStrongBox`；无独立 Keybox 时可对目标应用开启原生 `HARDWARE_TYPE_UNAVAILABLE` 回退 TEE |
-| **多方案与作用域** | 细粒度路由 | 按包名、多用户（`pkg@user`）或 `uid:N` 分配独立 Keybox；自动覆盖隔离服务与 SDK Sandbox 子进程 |
+| **多方案与作用域** | 细粒度路由 | 按包名、多用户（`pkg@user`）或 `uid:N` 分配独立 Keybox；自动覆盖隔离服务与 SDK Sandbox 子进程；`autoIncludeNewApps` 由守护进程的包变更监视器实时发现新装应用 |
 | **Keybox 与证书** | 高容错解析 | 支持 EC PKCS#8 / SEC1、RSA PKCS#1 / PKCS#8、大小写无关标签、坏条目容错与 RKP 状态解析 |
-| **证书链修补** | 协议规范合规 | Patch 模式保留真实硬件密钥 Blob、重签叶证书并修补 Root of Trust，严格遵循 RFC 4055 / RFC 5758 编码 |
+| **证书链修补** | 协议规范合规 | Patch 模式保留真实硬件密钥 Blob、重签叶证书并修补 Root of Trust，严格遵循 RFC 4055 / RFC 5758 编码；同 Keybox 多条链时自动择优（同安全级别优先，其次选择非 orange 的 RKP 链或原厂链） |
 | **离线 WebUI** | 零外部请求 | 严格 CSP、默认简体中文（可切换英文）、浅色/深色主题；覆盖方案、应用、Keybox、密钥与日志管理 |
 | **PhaseRoot 集成** | 原生模块生命周期 | 适配 `prctl` 生命周期与 `trusted_avc` 执行域；支持自检、热恢复与 `update.json` OTA 检查 |
 
@@ -74,7 +74,7 @@ flowchart LR
 | 文档 | 内容 | 适用读者 |
 | :--- | :--- | :--- |
 | [配置指南 `docs/CONFIGURATION.md`](docs/CONFIGURATION.md) | `config.json` 全字段表格、StrongBox 策略对比、`patchLevel` 与 `apps` 语法 | 日常使用与调优 |
-| [漏洞与稳定性修复 `docs/STABILITY.md`](docs/STABILITY.md) | 相对上游 `83f75fc` 的全部漏洞点修复、协议合规修正与兼容性改进表格 | 升级核对与问题排查 |
+| [漏洞与稳定性修复 `docs/STABILITY.md`](docs/STABILITY.md) | 相对上游 TEES 的全部漏洞点修复、协议合规修正与兼容性改进表格 | 升级核对与问题排查 |
 | [架构与目录说明 `docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 源码组件职责矩阵、运行时文件与套接字说明、WebUI 离线架构 | 二次开发与审计 |
 | [更新日志 `module/changelog.md`](module/changelog.md) | 各版本发布说明（同时作为 GitHub Release 正文） | 关注版本变化的所有人 |
 
@@ -84,8 +84,8 @@ CI 环境固定使用 JDK 21、Android NDK `28.2.13676358`、CMake `3.22.1` 与 
 
 | 任务 | 命令 | 输出 / 作用 |
 | :--- | :--- | :--- |
-| Release 模块包 | `./gradlew zipRelease` | `out/PhaseTEE-1.1.1-Release.zip`（R8 压缩 `classes.dex`） |
-| Debug 模块包 | `./gradlew zipDebug` | `out/PhaseTEE-1.1.1-Debug.zip`（含完整 APK 与详细日志） |
+| Release 模块包 | `./gradlew zipRelease` | `out/PhaseTEE-1.1.2-Release.zip`（R8 压缩 `classes.dex`） |
+| Debug 模块包 | `./gradlew zipDebug` | `out/PhaseTEE-1.1.2-Debug.zip`（含完整 APK 与详细日志） |
 | Rust TA 静态检查 | `./rust/build.sh clippy` | 校验 `teesim-km` crate 的 cast 限制与类型检查 |
 | WebUI 语法检查 | `./gradlew checkWebrootJs` | 对所有 ES Module 执行 `node --input-type=module --check` |
 | WebUI 单元测试 | `node --test module/webroot/tests/domain.test.mjs` | 校验 i18n 词条一致性、配置校验与保存回滚逻辑 |

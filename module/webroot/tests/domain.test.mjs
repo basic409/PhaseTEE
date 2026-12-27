@@ -676,3 +676,57 @@ test("home view renders before slow keysDb/keyboxInspect and deduplicates inspec
   await new Promise((r) => setTimeout(r, 15));
   globalThis.window.ksu.exec = originalExec;
 });
+
+test("apps view shows apps auto-included by the daemon scope snapshot", async () => {
+  const sampleConfig = {
+    version: 1,
+    profiles: {
+      default: {
+        keybox: "keybox.xml",
+        mode: "patch",
+        autoIncludeNewApps: true,
+        apps: ["com.example.explicit"],
+        patchLevel: { system: "system_property", vendor: "system_property", boot: "system_property" },
+      },
+    },
+  };
+  const samplePackages = {
+    ok: true,
+    apps: [
+      { uid: 10002, userId: 0, packages: ["com.example.explicit"], label: "Explicit App", system: false },
+      { uid: 10003, userId: 0, packages: ["com.example.newapp"], label: "Newly Installed", system: false },
+      { uid: 10004, userId: 0, packages: ["com.example.other"], label: "Other App", system: false },
+    ],
+  };
+  const { El, byId } = makeDomEnv(samplePackages, sampleConfig);
+  byId.set("toast", new El("div"));
+  const originalExec = globalThis.window.ksu.exec;
+  const scopePayload = {
+    ok: true,
+    epoch: 7,
+    profiles: [{ id: "default", autoInclude: true, packages: ["com.example.explicit"], explicitUids: [10002], autoUids: [10003] }],
+  };
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    if (cmd.includes("/scope")) {
+      setTimeout(() => globalThis.window[cb](0, JSON.stringify(scopePayload), ""), 1);
+      return;
+    }
+    originalExec(cmd, _opt, cb);
+  };
+  const ctx = {
+    refreshStatus: async () => ({ daemonRunning: true, hookActive: true, hook: "keymint" }),
+    loadConfig: async () => ({ ok: true, config: JSON.parse(JSON.stringify(sampleConfig)) }),
+    saveConfig: async () => ({ ok: true }),
+    openApps() {}, openKeysSheet() {}, openLogsSheet() {}, openKeyboxImport() {}, openKeyboxInspect() {},
+  };
+  const { createAppsView } = await import("../js/views/apps-view.js");
+  const mount = document.createElement("section");
+  await createAppsView(mount, ctx).load();
+  const listHost = mount.children[2];
+  const autoRow = findEl(listHost, (el) => String(el.className || "").includes("auto-included"));
+  assert.ok(autoRow, "the auto-included app should render in the auto state");
+  assert.ok(findEl(autoRow, (el) => el.textContent === "自动纳入"), "the auto badge should be shown");
+  assert.ok(findEl(autoRow, (el) => el.textContent === "Newly Installed"), "the auto-included app label should be shown");
+  assert.ok(!findEl(listHost, (el) => String(el.className || "").includes("auto-included") && findEl(el, (x) => x.textContent === "Other App")), "unowned new apps stay unmarked until the daemon includes them");
+  globalThis.window.ksu.exec = originalExec;
+});

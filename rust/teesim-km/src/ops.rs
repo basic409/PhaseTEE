@@ -11,6 +11,7 @@ use kmr_wire::keymint::{
     KeyFormat, KeyParam, KeyPurpose, Tag,
 };
 use kmr_wire::secureclock::TimeStampToken;
+use kmr_wire::types::AttestationIdInfo;
 use kmr_wire::{
     cbor, read_to_value, AbortRequest, AbortResponse, AsCborValue, BeginRequest, BeginResponse,
     Code, DeleteKeyRequest, DeleteKeyResponse, EarlyBootEndedRequest, EarlyBootEndedResponse,
@@ -77,6 +78,7 @@ impl Ta {
             attestation_key.is_some()
         );
         ensure_creation_datetime(&mut key_params);
+        apply_profile_attestation_ids(&mut key_params, self.attestation_ids.as_ref());
         let resp: Result<GenerateKeyResponse, OpError> =
             self.perform(GenerateKeyRequest { key_params, attestation_key });
         let ret = resp?.ret;
@@ -108,6 +110,7 @@ impl Ta {
             });
         }
         ensure_creation_datetime(&mut key_params);
+        apply_profile_attestation_ids(&mut key_params, self.attestation_ids.as_ref());
         let resp: Result<ImportKeyResponse, OpError> =
             self.perform(ImportKeyRequest { key_params, key_format, key_data, attestation_key });
         let ret = resp?.ret;
@@ -268,6 +271,63 @@ fn ensure_creation_datetime(params: &mut Vec<KeyParam>) {
         "ensure_creation_datetime: adding creation_datetime={ms_since_epoch} (keystore2 omitted it)"
     );
     params.push(KeyParam::CreationDatetime(DateTime { ms_since_epoch }));
+}
+
+/// Rewrite the caller's `ATTESTATION_ID_*` request parameters to the identity this profile presents.
+///
+/// The AndroidKeyStore provider fills these tags from the calling process's `Build` values whenever
+/// device-properties attestation is requested, which on a spoofed profile need not equal the
+/// identity the profile attests (a keybox provisioned for another build, or a user override). The
+/// reference TA validates every requested ID against the configured `RetrieveAttestationIds` and
+/// fails the whole generateKey/importKey with `CANNOT_ATTEST_IDS (-66)` on the first mismatch — an
+/// upstream-reported compatibility failure (JingMatrix/TEESimulator#341). Rewriting the request to
+/// the profile's own values makes the TA attest exactly what this module resolved, mirroring what
+/// patch mode writes into a real leaf. IDs the profile does not supply are dropped rather than
+/// passed through as the device's real value or rejected.
+fn apply_profile_attestation_ids(params: &mut Vec<KeyParam>, ids: Option<&AttestationIdInfo>) {
+    let Some(ids) = ids else {
+        params.retain(|p| !is_attestation_id_param(p));
+        return;
+    };
+    params.retain_mut(|p| match p {
+        KeyParam::AttestationIdBrand(v) => replace_id(v, &ids.brand),
+        KeyParam::AttestationIdDevice(v) => replace_id(v, &ids.device),
+        KeyParam::AttestationIdProduct(v) => replace_id(v, &ids.product),
+        KeyParam::AttestationIdSerial(v) => replace_id(v, &ids.serial),
+        KeyParam::AttestationIdImei(v) => replace_id(v, &ids.imei),
+        KeyParam::AttestationIdSecondImei(v) => replace_id(v, &ids.imei2),
+        KeyParam::AttestationIdMeid(v) => replace_id(v, &ids.meid),
+        KeyParam::AttestationIdManufacturer(v) => replace_id(v, &ids.manufacturer),
+        KeyParam::AttestationIdModel(v) => replace_id(v, &ids.model),
+        _ => true,
+    });
+}
+
+/// Point a requested ID at the profile's value; drop it when the profile has none.
+fn replace_id(value: &mut Vec<u8>, profile: &[u8]) -> bool {
+    if profile.is_empty() {
+        return false;
+    }
+    if value.as_slice() != profile {
+        value.clear();
+        value.extend_from_slice(profile);
+    }
+    true
+}
+
+fn is_attestation_id_param(p: &KeyParam) -> bool {
+    matches!(
+        p,
+        KeyParam::AttestationIdBrand(_)
+            | KeyParam::AttestationIdDevice(_)
+            | KeyParam::AttestationIdProduct(_)
+            | KeyParam::AttestationIdSerial(_)
+            | KeyParam::AttestationIdImei(_)
+            | KeyParam::AttestationIdSecondImei(_)
+            | KeyParam::AttestationIdMeid(_)
+            | KeyParam::AttestationIdManufacturer(_)
+            | KeyParam::AttestationIdModel(_)
+    )
 }
 
 /// Apply our marker to the key blob inside a creation result.

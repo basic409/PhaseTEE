@@ -129,6 +129,7 @@ object Harvester {
             "keymasterSecurityLevel",
             "attestationVersion",
             "keymasterVersion",
+            "strongBoxAttestationVersion",
         )
     /**
      * The two boot fields the user may edit ONLY when the captured value is all-zero (unlocked
@@ -327,6 +328,7 @@ object Harvester {
                 "keymasterSecurityLevel" -> keymasterSecurityLevel.toString()
                 "attestationVersion" -> attestationVersion.toString()
                 "keymasterVersion" -> keymasterVersion.toString()
+                "strongBoxAttestationVersion" -> strongBoxAttestationVersion.toString()
                 else -> ""
             }
     }
@@ -346,6 +348,25 @@ object Harvester {
      */
     fun noWorkingHardware(r: Record): Boolean =
         r.harvestFailed || r.attestationSecurityLevel < SEC_LEVEL_TEE
+
+    /**
+     * The attestationVersion StrongBox keys report, given the TEE's presented [teeVersion].
+     *
+     * With working hardware StrongBox has a harvested value of its own, possibly clamped or
+     * user-overridden. With none it has nothing to report, so it follows the TEE's fabricated
+     * version -- but capped by whatever the 'strongbox' INSTANCE declares, which is the ceiling
+     * check_attestation_version applies to a StrongBox key and which the push path used to bypass
+     * entirely. A Pixel 11 declares KeyMint 6 for 'default' and 4 for 'strongbox', so reusing the
+     * TEE's version there had StrongBox keys attesting 500 against a declared 400. Nothing caps it
+     * when the manifest declares no strongbox instance: there is then no figure to be consistent
+     * with, and reporting below a declared version is allowed anyway.
+     */
+    fun presentedStrongBoxVersion(r: Record, teeVersion: Int): Int {
+        if (!noWorkingHardware(r))
+            return r.effectiveInt("strongBoxAttestationVersion", r.strongBoxAttestationVersion)
+        val c = Vintf.attestationVersionConstraint("strongbox") ?: return teeVersion
+        return if (c.violatedBy(teeVersion)) c.version else teeVersion
+    }
 
     /**
      * The (securityLevel, attestationVersion) to actually present: fabricated TrustedEnvironment +
@@ -469,7 +490,8 @@ object Harvester {
             "attestationSecurityLevel",
             "keymasterSecurityLevel" -> value.toIntOrNull() in 0..2
             "attestationVersion",
-            "keymasterVersion" -> (value.toIntOrNull() ?: -1) in 1..100_000
+            "keymasterVersion",
+            "strongBoxAttestationVersion" -> (value.toIntOrNull() ?: -1) in 1..100_000
             else -> true
         }
 
@@ -520,21 +542,32 @@ object Harvester {
             }
         }
 
-        // StrongBox declares its own instance constraint; fall back to the default instance's when
-        // the manifest lists no separate strongbox HAL (many devices share one HAL version across
-        // levels).
-        (Vintf.attestationVersionConstraint("strongbox")
-                ?: Vintf.attestationVersionConstraint("default"))
-            ?.let { c ->
-                val current = out.strongBoxAttestationVersion
-                if (c.violatedBy(current)) {
-                    SystemLogger.info(
-                        "Harvester: constraining strongBoxAttestationVersion $current -> ${c.version} to the " +
-                            "device's VINTF-declared StrongBox keystore HAL (${c.kind})"
-                    )
-                    out = out.copy(strongBoxAttestationVersion = c.version)
-                }
+        // StrongBox is a separate HAL service that declares its own version, so it gets its own
+        // constraint and may legitimately sit generations below the TEE's -- a Pixel 11 declares
+        // KeyMint 6 for 'default' and 4 for 'strongbox'. When the manifest lists no strongbox
+        // instance we borrow the default one's answer ONLY for an EXACT constraint, where the
+        // legacy Keymaster HIDL version maps 1:1 to an attestation version and both levels therefore
+        // share it. A CEILING is never borrowed: the TEE's is systematically the higher of the two,
+        // and exceeding the declared version is the one thing check_attestation_version forbids
+        // (reporting below it is explicitly allowed there).
+        val sbConstraint =
+            Vintf.attestationVersionConstraint("strongbox")?.let { it to "strongbox" }
+                ?: Vintf.attestationVersionConstraint("default")
+                    ?.takeIf { it.kind == Vintf.ConstraintKind.EXACT }
+                    ?.let { it to "default" }
+        sbConstraint?.let { (c, instance) ->
+            val current =
+                out.effectiveInt("strongBoxAttestationVersion", out.strongBoxAttestationVersion)
+            if (c.violatedBy(current)) {
+                SystemLogger.info(
+                    "Harvester: constraining strongBoxAttestationVersion $current -> ${c.version} to the " +
+                        "version declared for the '$instance' instance (${c.kind})"
+                )
+                // Record as a computed override instead of rewriting the raw capture: harvested.json
+                // must keep what the device actually attested, while the WebUI/push see the clamp.
+                out = out.withOverride("strongBoxAttestationVersion", c.version.toString())
             }
+        }
 
         return out
     }
@@ -925,6 +958,7 @@ object Harvester {
     private fun generateAndFetchLeaf(): X509Certificate? =
         tryLeaf(withDeviceIds = true) ?: tryLeaf(withDeviceIds = false)
 
+    @Synchronized
     private fun tryLeaf(withDeviceIds: Boolean, strongBox: Boolean = false): X509Certificate? {
         // A StrongBox probe failing is the expected answer on every device without StrongBox, not
         // a broken TEE: probeStrongBox asks precisely so it can report the absence, and does so on
@@ -934,6 +968,12 @@ object Harvester {
         val probeAlias = "ks_probe_" + ByteArray(8).also { SecureRandom().nextBytes(it) }.toHex()
         return try {
             val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            // Never replace a pre-existing entry, including one left behind by an earlier failed
+            // probe (upstream PR #344: a generation exception does not establish ownership).
+            if (ks.containsAlias(probeAlias)) {
+                SystemLogger.warning("Harvester: probe alias is occupied; leaving it untouched")
+                return null
+            }
             val gen =
                 KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
             val challenge = ByteArray(16).also { SecureRandom().nextBytes(it) }
@@ -949,16 +989,25 @@ object Harvester {
                 builder.setDevicePropertiesAttestationIncluded(true)
             }
             gen.initialize(builder.build())
-            gen.generateKeyPair()
-
+            val created = gen.generateKeyPair().public.encoded ?: return null
+            if (created.isEmpty()) return null
             val chain = ks.getCertificateChain(probeAlias)
-            ks.deleteEntry(probeAlias) // always clean up
             if (chain.isNullOrEmpty()) {
                 if (lastResort)
                     SystemLogger.warning("Harvester: empty certificate chain (no working TEE?)")
                 null
             } else {
-                chain[0] as X509Certificate
+                val leaf = chain[0] as? X509Certificate ?: return null
+                // Only delete what this invocation provably created: the leaf and the entry now
+                // under the alias must both carry the public key we just generated.
+                if (!created.contentEquals(leaf.publicKey.encoded)) return null
+                val current = ks.getCertificate(probeAlias)?.publicKey?.encoded
+                if (current == null || !created.contentEquals(current)) {
+                    SystemLogger.warning("Harvester: cannot verify probe key; skipping deletion")
+                    return null
+                }
+                ks.deleteEntry(probeAlias)
+                leaf
             }
         } catch (e: Exception) {
             if (lastResort) {
@@ -975,11 +1024,7 @@ object Harvester {
                     "Harvester: StrongBox-backed key generation rejected (${e.message})"
                 )
             }
-            try {
-                KeyStore.getInstance("AndroidKeyStore")
-                    .apply { load(null) }
-                    .deleteEntry(probeAlias)
-            } catch (ignored: Exception) {}
+            // A failed operation does not establish ownership of an alias; leave it untouched.
             null
         }
     }

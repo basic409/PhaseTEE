@@ -1,6 +1,6 @@
 {
-  "version": "1.1.1",
-  "versionCode": 111,
-  "zipUrl": "https://github.com/basic409/PhaseTEE/releases/download/v1.1.1/PhaseTEE-1.1.1-Release.zip",
+  "version": "1.1.2",
+  "versionCode": 112,
+  "zipUrl": "https://github.com/basic409/PhaseTEE/releases/download/v1.1.2/PhaseTEE-1.1.2-Release.zip",
   "changelog": "https://raw.githubusercontent.com/basic409/PhaseTEE/main/module/changelog.md"
 }

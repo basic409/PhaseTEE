@@ -261,12 +261,13 @@ object App {
             Scope.baselineKnownPackages()
             resolveAndPush()
             ConfigStore.watch { resolveAndPush() }
-            // The third and last re-resolve trigger: the WebUI's pull-to-refresh on the Profiles
-            // screen. Discovery of newly installed apps is LAZY by design — there is no package
-            // observer, because a broadcast receiver registered from this process is silently
-            // dropped by AMS (no ProcessRecord for a bare app_process; it throws on API 32/33 and
-            // no-ops from 34 on). So the set of installed apps is only ever re-read here, on a
-            // config change, and at daemon start.
+            // Package changes: a broadcast receiver is silently dropped by AMS for a bare
+            // app_process, so PackageWatch polls the installed set on a daemon thread while an
+            // autoIncludeNewApps profile is armed and calls resolveAndPush when it changes. This
+            // is what makes newly installed apps actually get picked up automatically.
+            PackageWatch.start { resolveAndPush() }
+            // Manual re-resolve trigger: the WebUI's pull-to-refresh / save-and-apply on the
+            // Profiles screen, for an immediate refresh without waiting for the next watcher poll.
             KeyAdmin.onRescan = { resolveAndPush() }
             // The WebUI deletes/restores an RKP-only property through the daemon (POST /rkp/*), so
             // the live resetprop, the rkp.json delete-intent and the re-push that hands the new
@@ -459,6 +460,9 @@ object App {
                     return -1
                 }
         return try {
+            // Seed PackageWatch's reference set right before Resolver enumerates the installed apps,
+            // so an install/uninstall racing with this resolve is never missed (see PackageWatch).
+            PackageWatch.beforeResolve(cfg)
             val msg = Resolver.resolve(cfg, harvest)
             Control.push(msg.toString())
             countTargetUids(msg)

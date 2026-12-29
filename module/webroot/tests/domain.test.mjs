@@ -806,15 +806,16 @@ test("buildRecommendedConfig preserves other profile claims and sets defaults", 
   assert.equal(changesSummary.strongBoxFallbackApplied, true);
 });
 
-test("openTakrSheet renders RKP green candidate and handles import action", async () => {
+test("openTakrSheet renders 2-step browser download and one-tap import flow", async () => {
   const { El, byId } = makeDomEnv({ ok: true, apps: [] }, emptyConfig());
   byId.set("toast", new El("div"));
   byId.set("modal-root", new El("div"));
   const originalExec = globalThis.window.ksu.exec;
   let importedCalled = false;
+  let openedUrl = "";
   const mockCandidates = {
     ok: true,
-    totalValid: 2,
+    totalValid: 1,
     rateLimited: false,
     stale: false,
     candidates: [
@@ -823,31 +824,17 @@ test("openTakrSheet renders RKP green candidate and handles import action", asyn
         tier: 0,
         badge: "RKP GREEN",
         recommended: true,
-        manufacturer: "Google",
-        nearestExpiry: "2027-06-01T00:00:00Z",
-        keyFormat: "ecdsa",
-        downloadCount: 1200,
         pageUrl: "https://keybox.kowx712.cc/?id=84",
-        warning: "",
-      },
-      {
-        id: 79,
-        tier: 3,
-        badge: "RKP ORANGE",
-        recommended: false,
-        manufacturer: "OnePlus",
-        nearestExpiry: "2027-01-01T00:00:00Z",
-        keyFormat: "ecdsa",
-        downloadCount: 500,
-        pageUrl: "https://keybox.kowx712.cc/?id=79",
-        warning: "RKP vb_state=orange (not green)",
       },
     ],
   };
   globalThis.window.ksu.exec = (cmd, _opt, cb) => {
     let out = "{}";
     if (cmd.includes("/takr/candidates")) out = JSON.stringify(mockCandidates);
-    else if (cmd.includes("/takr/import-download")) {
+    else if (cmd.includes("android.intent.action.VIEW")) {
+      openedUrl = cmd;
+      out = "";
+    } else if (cmd.includes("/takr/import-download")) {
       importedCalled = true;
       out = JSON.stringify({
         ok: true,
@@ -863,9 +850,16 @@ test("openTakrSheet renders RKP green candidate and handles import action", asyn
   const { openTakrSheet } = await import("../js/views/takr-sheet.js");
   let updated = false;
   const sheet = openTakrSheet({}, { onUpdated: () => { updated = true; } });
-  await new Promise((r) => setTimeout(r, 30));
   const modalRoot = document.getElementById("modal-root");
-  assert.ok(findEl(modalRoot, (el) => el.textContent === "TAKR #84"), "top RKP green candidate should render");
+  assert.ok(findEl(modalRoot, (el) => el.textContent === "1. 去浏览器下载 Keybox"), "step 1 should render immediately");
+  assert.ok(findEl(modalRoot, (el) => el.textContent === "2. 一键导入并启用"), "step 2 should render immediately");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(findEl(modalRoot, (el) => String(el.textContent || "").includes("TAKR #84")), "prefetched RKP green badge should render");
+  const openBtn = findEl(modalRoot, (el) => el.textContent === "去浏览器下载");
+  assert.ok(openBtn, "open browser button should render");
+  await clickEl(openBtn);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.ok(openedUrl.includes("https://keybox.kowx712.cc/?id=84"), "should open recommended RKP green URL");
   const importBtn = findEl(modalRoot, (el) => el.textContent === "一键导入并启用");
   assert.ok(importBtn, "import button should render");
   await clickEl(importBtn);

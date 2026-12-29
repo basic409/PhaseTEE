@@ -238,7 +238,13 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .step-pill.active { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .step-pill.done { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 
-.takr-sheet-body { display: flex; flex-direction: column; gap: 4px; }
+.takr-sheet-body { display: flex; flex-direction: column; gap: 10px; }
+.btn-block { width: 100%; }
+.takr-step-card {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 14px; border-radius: var(--radius-md);
+  background: var(--surface-2); border: 1px solid var(--border);
+}
 .takr-card {
   padding: 12px 13px; border-radius: var(--radius-md);
   background: var(--surface-2); border: 1px solid var(--border);
@@ -250,13 +256,6 @@ button, input, textarea, select { font: inherit; color: inherit; }
 .takr-meta {
   margin-top: 6px; font-size: 11.5px; font-family: var(--font-mono);
   color: var(--text-2); word-break: break-word;
-}
-.takr-return-banner {
-  display: flex; align-items: center; justify-content: space-between;
-  gap: 10px; flex-wrap: wrap;
-  padding: 11px 12px; border-radius: var(--radius-md);
-  background: var(--surface-2); border: 1px solid var(--border-strong);
-  margin-top: 4px;
 }
 .takr-return-banner.active {
   border-color: var(--ok);

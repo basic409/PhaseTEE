@@ -1,18 +1,16 @@
-// T.A.K.R. (https://keybox.kowx712.cc) online Keybox finder & one-tap importer sheet.
+// Minimal 2-step T.A.K.R. Keybox updater: open browser to download, then one-tap import.
 import { t } from "../i18n.js";
 import { h, toast, openSheet } from "../ui.js";
 import { keyAdmin } from "../data/keyadmin.js";
 import { openExternalUrl } from "../bridge/shell.js";
+
+const TAKR_HOME_URL = "https://keybox.kowx712.cc/";
 
 function badgeClassFor(item) {
   if (!item) return "badge";
   if (item.tier === 0 || item.tier === 1) return "badge badge-ok";
   if (item.tier === 2) return "badge badge-accent";
   return "badge badge-warn";
-}
-
-function shortDate(iso) {
-  return iso ? String(iso).slice(0, 10) : "—";
 }
 
 function renderInspectionSummary(inspection, sourceFile, meta) {
@@ -36,12 +34,10 @@ function renderInspectionSummary(inspection, sourceFile, meta) {
 }
 
 export function openTakrSheet(ctx, opts = {}) {
-  let loading = true;
+  let recommended = null;
   let busy = false;
-  let errorMsg = "";
-  let data = null;
   let downloadStartedAt = 0;
-  let openedId = null;
+  let browserOpened = false;
   let returnedFromBrowser = false;
   let installResult = null;
   let installError = "";
@@ -81,7 +77,6 @@ export function openTakrSheet(ctx, opts = {}) {
     sheet.close();
   }
 
-  // Ensure backdrop click also cleans up visibility listener.
   const origOnClick = sheet.root?.onclick;
   if (sheet.root) {
     sheet.root.onclick = (e) => {
@@ -93,39 +88,32 @@ export function openTakrSheet(ctx, opts = {}) {
     };
   }
 
-  async function loadCandidates(refresh = false) {
-    loading = true;
-    errorMsg = "";
-    render();
+  // Non-blocking background lookup: if an RKP green entry is found, Step 1 deep-links straight to it.
+  async function prefetchRecommended() {
     try {
-      const res = await keyAdmin("takrCandidates", { refresh });
+      const res = await keyAdmin("takrCandidates", { refresh: false });
       if (closed) return;
-      data = res || null;
-      if (res && res.error && (!res.candidates || res.candidates.length === 0)) {
-        errorMsg = res.error;
-      }
-    } catch (e) {
-      if (closed) return;
-      errorMsg = e && e.message ? e.message : String(e);
-    } finally {
-      if (!closed) {
-        loading = false;
+      const list = Array.isArray(res?.candidates) ? res.candidates : [];
+      if (list.length > 0) {
+        recommended = list[0];
         render();
       }
+    } catch (_) {
+      // Silently fall back to TAKR_HOME_URL; never block or clutter the 2-step flow.
     }
   }
 
-  async function handleOpenCandidate(item) {
-    if (!item || !item.pageUrl) return;
+  async function handleOpenBrowser() {
+    const targetUrl = (recommended && recommended.pageUrl) ? recommended.pageUrl : TAKR_HOME_URL;
     downloadStartedAt = Date.now();
-    openedId = item.id;
+    browserOpened = true;
     returnedFromBrowser = false;
     installError = "";
-    const r = await openExternalUrl(item.pageUrl);
+    const r = await openExternalUrl(targetUrl);
     if (!r.ok) {
       toast(r.error || t("takr.open_failed"));
     } else {
-      toast(t("takr.browser_opened", { id: item.id }));
+      toast(t("takr.browser_opened_simple"));
     }
     render();
   }
@@ -159,80 +147,43 @@ export function openTakrSheet(ctx, opts = {}) {
     }
   }
 
-  async function handleInstallUrl(rawUrl) {
-    const trimmed = String(rawUrl || "").trim();
-    if (!trimmed) {
-      toast(t("takr.url_required"));
-      return;
-    }
-    if (busy) return;
-    busy = true;
-    installError = "";
-    installResult = null;
-    render();
-    try {
-      const res = await keyAdmin("takrInstall", {
-        url: trimmed,
-        name: "keybox.xml",
-        activate: true,
-      });
-      if (closed) return;
-      installResult = res;
-      toast(t("takr.installed_ok", { name: res.name || "keybox.xml" }));
-      if (opts.onUpdated) await opts.onUpdated(res);
-    } catch (e) {
-      if (closed) return;
-      installError = e && e.message ? e.message : String(e);
-      toast(installError);
-    } finally {
-      if (!closed) {
-        busy = false;
-        render();
-      }
-    }
-  }
-
-  function renderCandidateCard(item, isTop) {
-    const meta = [
-      item.manufacturer || t("takr.mfr_unknown"),
-      `${t("takr.expiry")}: ${shortDate(item.nearestExpiry)}`,
-      item.keyFormat ? item.keyFormat.toUpperCase() : "—",
-      `DL ${item.downloadCount || 0}`,
-    ].join(" · ");
-
-    return h("div", { class: "takr-card" + (isTop ? " recommended" : "") },
-      h("div", { class: "hero-row" },
-        h("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" },
-          h("span", { class: "mono", style: "font-weight:700;font-size:14px", text: `TAKR #${item.id}` }),
-          h("span", { class: badgeClassFor(item), text: item.badge || "VALID" }),
-          isTop && item.recommended ? h("span", { class: "badge badge-ok", text: t("takr.recommended") }) : null,
-        ),
-        h("button", {
-          class: "btn btn-sm " + (isTop ? "btn-primary" : ""),
-          type: "button",
-          text: isTop ? t("takr.download_cta", { id: item.id }) : t("takr.open_item"),
-          onClick: () => handleOpenCandidate(item),
-        }),
-      ),
-      h("div", { class: "takr-meta", text: meta }),
-      item.warning ? h("div", { class: "banner banner-warn", style: "margin-top:8px", text: item.warning }) : null,
-    );
-  }
-
   function render() {
     content.innerHTML = "";
 
-    const headerRow = h("div", { class: "hero-row", style: "margin-bottom:10px" },
-      h("div", { class: "section-sub", text: t("takr.sub") }),
+    const step2Active = browserOpened || returnedFromBrowser;
+
+    const step1Card = h("div", { class: "takr-step-card" },
+      h("div", { class: "hero-row" },
+        h("div", { class: "setting-title", text: t("takr.step1_title") }),
+        recommended ? h("span", {
+          class: badgeClassFor(recommended),
+          text: `TAKR #${recommended.id}${recommended.badge ? " · " + recommended.badge : ""}`,
+        }) : null,
+      ),
+      h("div", { class: "setting-desc", text: t("takr.step1_desc") }),
       h("button", {
-        class: "btn btn-sm",
+        class: "btn btn-block" + (!step2Active ? " btn-primary" : ""),
         type: "button",
-        disabled: loading || busy,
-        text: loading ? t("common.loading") : t("common.refresh"),
-        onClick: () => loadCandidates(true),
+        disabled: busy,
+        text: t("takr.step1_btn"),
+        onClick: handleOpenBrowser,
       }),
     );
-    content.appendChild(headerRow);
+
+    const step2Card = h("div", { class: "takr-step-card takr-return-banner" + (step2Active ? " active" : "") },
+      h("div", { class: "setting-title", text: t("takr.step2_title") }),
+      h("div", { class: "setting-desc", text: t("takr.return_desc") }),
+      h("button", {
+        class: "btn btn-block" + (step2Active ? " btn-primary" : ""),
+        type: "button",
+        disabled: busy,
+        text: busy ? t("takr.importing") : t("takr.import_latest_btn"),
+        onClick: handleImportLatest,
+      }),
+    );
+
+    content.appendChild(step1Card);
+    content.appendChild(step2Card);
 
     if (installResult) {
       content.appendChild(renderInspectionSummary(installResult.inspection, installResult.sourceFile, installResult));
@@ -240,93 +191,9 @@ export function openTakrSheet(ctx, opts = {}) {
     if (installError) {
       content.appendChild(h("div", { class: "banner banner-danger", text: installError }));
     }
-
-    // Highlighted post-browser import action bar
-    const returnBar = h("div", { class: "takr-return-banner" + ((openedId || returnedFromBrowser) ? " active" : "") },
-      h("div", { class: "setting-main" },
-        h("div", {
-          class: "setting-title",
-          text: openedId ? t("takr.return_title_id", { id: openedId }) : t("takr.return_title"),
-        }),
-        h("div", { class: "setting-desc", text: t("takr.return_desc") }),
-      ),
-      h("button", {
-        class: "btn btn-sm btn-primary",
-        type: "button",
-        disabled: busy,
-        text: busy ? t("takr.importing") : t("takr.import_latest_btn"),
-        onClick: handleImportLatest,
-      }),
-    );
-    content.appendChild(returnBar);
-
-    if (loading && !data) {
-      content.appendChild(h("div", { class: "empty-state", text: t("takr.loading") }));
-      return;
-    }
-
-    if (data?.rateLimited) {
-      content.appendChild(h("div", { class: "banner banner-warn", text: t("takr.rate_limited") }));
-    } else if (data?.stale) {
-      content.appendChild(h("div", { class: "banner banner-warn", text: t("takr.stale_cache") }));
-    }
-
-    if (errorMsg && (!data?.candidates || data.candidates.length === 0)) {
-      content.appendChild(h("div", { class: "banner banner-danger", text: errorMsg }));
-    }
-
-    const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
-    const top = candidates[0] || null;
-    if (top) {
-      const hasGreen = candidates.some((c) => c.tier === 0 || c.tier === 1);
-      if (!hasGreen) {
-        content.appendChild(h("div", { class: "banner banner-warn", text: t("takr.no_green_banner") }));
-      }
-      content.appendChild(h("div", { style: "margin-top:10px" }, renderCandidateCard(top, true)));
-    } else if (!loading) {
-      content.appendChild(h("div", { class: "empty-state", text: t("takr.empty") }));
-    }
-
-    if (candidates.length > 1) {
-      const more = h("details", { class: "adv-card", style: "margin-top:10px" },
-        h("summary", { class: "adv-summary" },
-          h("span", { class: "section-title", text: t("takr.more_candidates", { n: candidates.length - 1 }) }),
-          h("span", { class: "adv-chevron", "aria-hidden": "true", text: "›" }),
-        ),
-        h("div", { style: "display:flex;flex-direction:column;gap:8px;margin-top:10px" },
-          ...candidates.slice(1, 10).map((item) => renderCandidateCard(item, false)),
-        ),
-      );
-      content.appendChild(more);
-    }
-
-    // Secondary collapsible: paste temporary direct download URL
-    const urlInput = h("input", {
-      class: "input mono",
-      type: "url",
-      placeholder: "https://keybox.kowx712.cc/api/download/...",
-    });
-    const pasteBox = h("details", { class: "adv-card", style: "margin-top:10px" },
-      h("summary", { class: "adv-summary" },
-        h("span", { class: "section-title", text: t("takr.paste_url_title") }),
-        h("span", { class: "adv-chevron", "aria-hidden": "true", text: "›" }),
-      ),
-      h("div", { style: "margin-top:10px;display:flex;flex-direction:column;gap:8px" },
-        h("div", { class: "setting-desc", text: t("takr.paste_url_desc") }),
-        urlInput,
-        h("button", {
-          class: "btn btn-sm btn-primary",
-          type: "button",
-          disabled: busy,
-          text: busy ? t("takr.importing") : t("takr.install_from_url_btn"),
-          onClick: () => handleInstallUrl(urlInput.value),
-        }),
-      ),
-    );
-    content.appendChild(pasteBox);
   }
 
   render();
-  loadCandidates(false);
+  prefetchRecommended();
   return { close: cleanupAndClose };
 }

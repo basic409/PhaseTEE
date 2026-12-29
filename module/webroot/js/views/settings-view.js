@@ -213,7 +213,15 @@ export function createSettingsView(mount, ctx) {
           h("div", { class: "section-title", text: t("settings.keybox_title") }),
           h("div", { class: "section-sub", text: t("settings.keybox_sub") }),
         ),
-        h("button", { class: "btn btn-sm btn-primary", type: "button", text: t("settings.keybox_import"), onClick: openImportSheet }),
+        h("div", { class: "chips" },
+          h("button", {
+            class: "btn btn-sm btn-primary",
+            type: "button",
+            text: t("takr.fetch_btn"),
+            onClick: () => ctx.openTakrSheet && ctx.openTakrSheet({ onUpdated: () => load() }),
+          }),
+          h("button", { class: "btn btn-sm", type: "button", text: t("settings.keybox_import"), onClick: openImportSheet }),
+        ),
       ),
       h("div", { style: "margin-top:10px" }, kbList),
     );
@@ -412,6 +420,22 @@ export function createSettingsView(mount, ctx) {
       h("div", { class: "section-sub", style: "margin-top:8px", text: t("settings.about") }),
     );
 
+    // 0. Quick onboarding / guided setup
+    const guideCard = h("section", { class: "card" },
+      h("div", { class: "setting-row", style: "padding:2px 0" },
+        h("div", { class: "setting-main" },
+          h("div", { class: "setting-title", text: t("guide.settings_title") }),
+          h("div", { class: "setting-desc", text: t("guide.settings_desc") }),
+        ),
+        h("button", {
+          class: "btn btn-sm btn-primary",
+          type: "button",
+          text: t("guide.open_wizard"),
+          onClick: () => ctx.openOnboardingSheet && ctx.openOnboardingSheet({ onApplied: () => load() }),
+        }),
+      ),
+    );
+
     mount.append(
       h("div", { class: "section-head" },
         h("div", {},
@@ -419,6 +443,7 @@ export function createSettingsView(mount, ctx) {
           h("p", { class: "section-sub", text: t("settings.sub") }),
         ),
       ),
+      guideCard,
       kbCard,
       rkpCard,
       stealthCard,

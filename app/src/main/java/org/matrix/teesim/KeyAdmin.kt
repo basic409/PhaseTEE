@@ -466,6 +466,11 @@ object KeyAdmin {
                                 query["name"] ?: error("name required"),
                                 harvest,
                             )
+                        method == "GET" && path == "/takr/candidates" ->
+                            TakrClient.candidates(query["refresh"] == "1")
+                        method == "POST" && path == "/takr/install" -> takrInstall(requestBody)
+                        method == "POST" && path == "/takr/import-download" ->
+                            takrImportDownload(requestBody)
                         method == "GET" && path == "/canary" -> Updater.status()
                         method == "POST" && path == "/canary/install" ->
                             Updater.install(
@@ -1179,6 +1184,32 @@ object KeyAdmin {
             }
         val p = cfg.profiles.firstOrNull { prof -> prof.apps.any { it in apps } } ?: return null
         return p.id to p.keybox
+    }
+
+    private fun takrInstall(body: String): JSONObject {
+        val obj =
+            try {
+                if (body.isBlank()) JSONObject() else JSONObject(body)
+            } catch (_: Exception) {
+                return JSONObject().put("ok", false).put("error", "invalid JSON body")
+            }
+        val url = obj.optString("url", "")
+        val name = obj.optString("name", "keybox.xml")
+        val activate = obj.optBoolean("activate", true)
+        return TakrClient.installFromUrl(url, name, activate)
+    }
+
+    private fun takrImportDownload(body: String): JSONObject {
+        val obj =
+            try {
+                if (body.isBlank()) JSONObject() else JSONObject(body)
+            } catch (_: Exception) {
+                return JSONObject().put("ok", false).put("error", "invalid JSON body")
+            }
+        val name = obj.optString("name", "keybox.xml")
+        val activate = obj.optBoolean("activate", true)
+        val sinceMs = obj.optLong("sinceMs", 0L)
+        return TakrClient.importLatestDownloaded(name, activate, sinceMs)
     }
 
     private fun parseQuery(q: String): Map<String, String> {

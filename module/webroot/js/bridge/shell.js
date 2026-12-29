@@ -67,3 +67,14 @@ export async function setProp(name, value) {
   }
   return { ok: false, error: last || "no working resetprop/setprop" };
 }
+
+const TAKR_PAGE_RE = /^https:\/\/keybox\.kowx712\.cc(\/[^\s"'<>]*)?$/;
+
+export async function openExternalUrl(url) {
+  const target = String(url || "").trim();
+  if (!TAKR_PAGE_RE.test(target)) {
+    return { ok: false, error: "blocked untrusted external URL" };
+  }
+  const r = await run(["am", "start", "-a", "android.intent.action.VIEW", "-d", target]);
+  return r.errno === 0 ? { ok: true } : { ok: false, error: r.stderr || ("exit " + r.errno) };
+}

@@ -30,6 +30,8 @@ object Const {
      */
     val propsFile = File(DATA_DIR, "props.json")
     val adminTokenFile = File(DATA_DIR, "admin.token")
+    /** Cached T.A.K.R. catalog and immutable per-ID RKP metadata. */
+    val takrCacheFile = File(DATA_DIR, "takr_cache.json")
     /** Persisted per-device TA secrets (uniqueIdHbk) so TA identity stays stable across reboots. */
     val taSecretsFile = File(DATA_DIR, "ta_secrets.json")
 

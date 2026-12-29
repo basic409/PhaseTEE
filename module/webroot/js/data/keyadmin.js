@@ -98,6 +98,17 @@ export async function keyAdmin(action, args = {}) {
     case "report": return request("POST", "/report" + reportQuery(args));
     case "keyboxInspect": return request("GET", "/keybox/inspect" + nameQuery(args) + (args.refresh ? "&refresh=1" : ""));
     case "keyboxDefaults": return request("GET", "/keybox/defaults" + nameQuery(args));
+    case "takrCandidates": return request("GET", "/takr/candidates" + (args && args.refresh ? "?refresh=1" : ""));
+    case "takrInstall": return request("POST", "/takr/install", JSON.stringify({
+      url: (args && args.url) || "",
+      name: (args && args.name) || "keybox.xml",
+      activate: !args || args.activate !== false,
+    }));
+    case "takrImportDownload": return request("POST", "/takr/import-download", JSON.stringify({
+      name: (args && args.name) || "keybox.xml",
+      activate: !args || args.activate !== false,
+      sinceMs: Number((args && args.sinceMs) || 0),
+    }));
     default: throw new Error("unknown keyAdmin action: " + action);
   }
 }

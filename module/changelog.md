@@ -1,22 +1,15 @@
-### v1.1.2 更新内容
+### v1.2.0 更新内容
 
-修复与改进：
+新功能与体验优化：
 
-- **修复密钥管理批量删除提示「已删除 0 个密钥」**
-  - 根因：keystore2 的 `keyentry.id` 是随机 64 位整数，WebUI 以字符串无损回传；守护进程解析请求体时却使用 `JSONArray.optLong()`，Android 的 `JSON.toLong(String)` 经 `Double.parseDouble` 舍入超过 2^53 的 id，导致删除时匹配不到任何数据库行。
-  - 改为对字符串 id 直接精确解析为 `Long`（`toLongOrNull()`），批量删除恢复生效。
-- **修复「自动纳入新安装应用」不生效**
-  - 根因：守护进程没有包变更触发，`autoIncludeNewApps` 只在启动、配置变更或手动刷新时重新解析，安装新应用后不会自动生效；WebUI 也不展示自动纳入的应用。
-  - 新增 `PackageWatch` 守护线程：仅在启用自动纳入时每 3 秒比较各 Android 用户的已安装包集合，检测到安装/卸载即调用 `resolveAndPush()`；每次解析枚举前记录参考集合，避免解析与安装竞态漏报；空枚举等瞬时失败不会误触发。
-  - WebUI 应用列表读取 `/scope` 快照，对守护进程实际自动纳入的 UID 显示「自动纳入 / Auto」徽标，保存后立即刷新。
-- **修复证书链签发状态相关的泄漏点与可检测面**
-  - 修复 Keybox 多链选择：安全级别匹配优先于跨级别链，其次选择原厂（无 `provisioningInfo`）或 `verified_boot_state=green` 的 RKP 链，最后才按算法匹配；无法解析的 `provisioningInfo` 按非 green 处理；选中非 green 链时输出明确告警日志。
-  - 修正 RKP `provisioningInfo` 字段映射：key 5 为 Google 未公开嵌套结构的 build metadata，不再误当作 verified boot hash 写入叶证书 `RootOfTrust`；`verifiedBootHash` 默认始终取本机采集值并同步 `ro.boot.vbmeta.digest`，消除证书声明与运行时摘要不一致的泄漏面。
-  - WebUI 对非 green RKP Keybox 给出明确说明：该状态被 Google 对 Keybox 证书的签名固定，模块无法改写；仅含 orange 链的 Keybox 必须更换为 green RKP 或原厂 Keybox 才能消除该可检测面。
-- **兼容性与稳定性**
-  - 合并上游 PR #337 后续强化：`presentedStrongBoxVersion` 按 VINTF `strongbox` 实例自身约束封顶 StrongBox 版本；仅借用 `default` 的 EXACT 约束；钳制结果记录为覆盖项而非改写原始采集。
-  - 合并上游 PR #344：Harvester 探针串行化、占用别名不覆盖、校验本次生成公钥后才删除、失败路径不再删除别名。
-  - 吸收上游 issue #341 修复：Generation/Import 入口将框架传入的 `ATTESTATION_ID_*` 改写为方案身份，避免 Keybox/方案身份与 `Build` 不一致时 `CANNOT_ATTEST_IDS (-66)`。
-  - 上游 PR #331（拒绝 `EARLY_BOOT_ONLY` 导入）与 PR #195（WebUI 国际化）此前版本已合入，本次核对无需重复修改。
-- **文档**
-  - README 不再固定标注基于 TEES 的具体提交版本，统一表述为「基于 TEES」。
+- **T.A.K.R. 在线 Keybox 中心（优先 RKP green）**
+  - 新增 `TakrClient` 与守护进程接口（`GET /takr/candidates`、`POST /takr/install`、`POST /takr/import-download`），对接 `https://keybox.kowx712.cc`。
+  - 仅筛选有效条目并按 4 档策略排序，严格优先推荐 `is_rkp=true` 且 `vb_state=green`（含 `validated_attested_entity`、非 lost）的硬件 Keybox；对不可变的 `/rkp` 元数据做按 ID 永久磁盘缓存，并对 HTTP `429` 限流做节流探测与优雅降级。
+  - 在浏览器完成站点 Turnstile 人机校验后，切回 WebUI 可一键扫描并校验 `Download` 目录中最新下载的 XML，自动写入 `/data/adb/teesim/keybox.xml`（`0600`）、激活 `config.json` 并触发 `rescan`；同时支持粘贴临时下载链接（仅允许 `https://keybox.kowx712.cc/api/download/...`）直装。
+- **新手引导与一键推荐配置**
+  - 主页新增 4 项就绪检查卡（Hook 状态 / 有效 Keybox / 目标应用 / StrongBox 与签发策略），未就绪时提供直达入口。
+  - 新增三步配置向导（`1. Keybox → 2. 应用预设 → 3. 策略一键应用`），自动匹配本机已安装的 Google 核心套件与常见完整性检测工具，自动跳过其他方案已占用的包名，并在无独立 StrongBox Keybox 时自动启用 StrongBox 回退与硬件时序仿真。
+  - 主页与设置页均新增「在线获取 / 更新 Keybox」与「新手引导」入口，补齐中英双语词条。
+- **独立解析脚本与测试覆盖**
+  - 新增纯标准库脚本 `scripts/takr_keybox.py` 与单元测试 `scripts/test_takr_keybox.py`（5 项单测通过）。
+  - WebUI 新增 `setup.js`、`takr-sheet.js`、`onboarding-sheet.js` 单元测试（17 项单测通过）。

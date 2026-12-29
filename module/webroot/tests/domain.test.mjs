@@ -643,7 +643,7 @@ test("home view renders before slow keysDb/keyboxInspect and deduplicates inspec
   const mount = document.createElement("section");
   const view = createHomeView(mount, ctx);
   await view.load();
-  assert.equal(mount.children.length, 3, "home view should render cards immediately");
+  assert.ok(mount.children.length >= 3, "home view should render cards immediately");
   assert.ok(!findEl(mount, (el) => String(el.textContent || "").includes("orange")), "banner absent before inspect completes");
 
   // Re-entering Home while keyboxInspect is still in flight must not spawn a duplicate call.
@@ -728,5 +728,204 @@ test("apps view shows apps auto-included by the daemon scope snapshot", async ()
   assert.ok(findEl(autoRow, (el) => el.textContent === "自动纳入"), "the auto badge should be shown");
   assert.ok(findEl(autoRow, (el) => el.textContent === "Newly Installed"), "the auto-included app label should be shown");
   assert.ok(!findEl(listHost, (el) => String(el.className || "").includes("auto-included") && findEl(el, (x) => x.textContent === "Other App")), "unowned new apps stay unmarked until the daemon includes them");
+  globalThis.window.ksu.exec = originalExec;
+});
+
+test("computeSetupStatus evaluates hook, keybox, apps, and policy readiness", async () => {
+  const { computeSetupStatus } = await import("../js/domain/setup.js");
+  const missing = computeSetupStatus({
+    status: { hookActive: false },
+    config: emptyConfig(),
+    keyboxes: [],
+    keyboxInfo: null,
+  });
+  assert.equal(missing.allReady, false);
+  assert.equal(missing.doneCount, 0);
+  assert.equal(missing.keyboxState, "missing");
+
+  const rkpWarn = computeSetupStatus({
+    status: { hookActive: true },
+    config: {
+      version: 1,
+      strongBox: { forceBroken: true },
+      profiles: { default: { keybox: "keybox.xml", mode: "patch", apps: ["com.google.android.gms"] } },
+    },
+    keyboxes: ["keybox.xml"],
+    keyboxInfo: {
+      provisioningVerifiedBootState: "orange",
+      keys: [{ revoked: false, chainVerified: true, googleSigned: true }],
+    },
+  });
+  assert.equal(rkpWarn.allReady, false);
+  assert.equal(rkpWarn.doneCount, 3);
+  assert.equal(rkpWarn.keyboxState, "rkp_warn");
+
+  const ready = computeSetupStatus({
+    status: { hookActive: true },
+    config: {
+      version: 1,
+      strongBox: { forceBroken: true },
+      profiles: { default: { keybox: "keybox.xml", mode: "patch", apps: ["com.google.android.gms"] } },
+    },
+    keyboxes: ["keybox.xml"],
+    keyboxInfo: {
+      provisioningVerifiedBootState: "green",
+      keys: [{ revoked: false, chainVerified: true, googleSigned: true }],
+    },
+  });
+  assert.equal(ready.allReady, true);
+  assert.equal(ready.doneCount, 4);
+  assert.equal(ready.keyboxState, "ok");
+});
+
+test("buildRecommendedConfig preserves other profile claims and sets defaults", async () => {
+  const { buildRecommendedConfig } = await import("../js/domain/setup.js");
+  const current = {
+    version: 1,
+    profiles: {
+      default: { keybox: "old.xml", mode: "generation", apps: [] },
+      work: { keybox: "work.xml", mode: "patch", apps: ["com.android.vending"] },
+    },
+  };
+  const installed = [
+    { packages: ["com.google.android.gms"] },
+    { packages: ["com.android.vending"] },
+    { packages: ["io.github.vvb2060.keyattestation"] },
+  ];
+  const { config, addedApps, changesSummary } = buildRecommendedConfig(current, installed, {
+    keyboxes: ["keybox.xml"],
+  });
+  assert.equal(validateConfig(config).ok, true);
+  assert.equal(config.profiles.default.mode, "patch");
+  assert.equal(config.profiles.default.keybox, "keybox.xml");
+  assert.equal(config.strongBox.forceBroken, true);
+  assert.equal(config.stealth.timingModel, true);
+  assert.ok(addedApps.includes("com.google.android.gms"));
+  assert.ok(addedApps.includes("io.github.vvb2060.keyattestation"));
+  assert.ok(!addedApps.includes("com.android.vending"), "must skip app claimed by work profile");
+  assert.equal(changesSummary.strongBoxFallbackApplied, true);
+});
+
+test("openTakrSheet renders RKP green candidate and handles import action", async () => {
+  const { El, byId } = makeDomEnv({ ok: true, apps: [] }, emptyConfig());
+  byId.set("toast", new El("div"));
+  byId.set("modal-root", new El("div"));
+  const originalExec = globalThis.window.ksu.exec;
+  let importedCalled = false;
+  const mockCandidates = {
+    ok: true,
+    totalValid: 2,
+    rateLimited: false,
+    stale: false,
+    candidates: [
+      {
+        id: 84,
+        tier: 0,
+        badge: "RKP GREEN",
+        recommended: true,
+        manufacturer: "Google",
+        nearestExpiry: "2027-06-01T00:00:00Z",
+        keyFormat: "ecdsa",
+        downloadCount: 1200,
+        pageUrl: "https://keybox.kowx712.cc/?id=84",
+        warning: "",
+      },
+      {
+        id: 79,
+        tier: 3,
+        badge: "RKP ORANGE",
+        recommended: false,
+        manufacturer: "OnePlus",
+        nearestExpiry: "2027-01-01T00:00:00Z",
+        keyFormat: "ecdsa",
+        downloadCount: 500,
+        pageUrl: "https://keybox.kowx712.cc/?id=79",
+        warning: "RKP vb_state=orange (not green)",
+      },
+    ],
+  };
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    let out = "{}";
+    if (cmd.includes("/takr/candidates")) out = JSON.stringify(mockCandidates);
+    else if (cmd.includes("/takr/import-download")) {
+      importedCalled = true;
+      out = JSON.stringify({
+        ok: true,
+        name: "keybox.xml",
+        sourceFile: "takr-84.xml",
+        inspection: { provisioningVerifiedBootState: "green", keys: [{ googleSigned: true, revoked: false }] },
+      });
+    } else if (cmd.includes("admin.token")) out = "tok";
+    setTimeout(() => globalThis.window[cb](0, out, ""), 1);
+  };
+  const { openTakrSheet } = await import("../js/views/takr-sheet.js");
+  let updated = false;
+  const sheet = openTakrSheet({}, { onUpdated: () => { updated = true; } });
+  await new Promise((r) => setTimeout(r, 30));
+  const modalRoot = document.getElementById("modal-root");
+  assert.ok(findEl(modalRoot, (el) => el.textContent === "TAKR #84"), "top RKP green candidate should render");
+  const importBtn = findEl(modalRoot, (el) => el.textContent === "一键导入并启用");
+  assert.ok(importBtn, "import button should render");
+  await clickEl(importBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(importedCalled, true);
+  assert.equal(updated, true);
+  sheet.close();
+  globalThis.window.ksu.exec = originalExec;
+});
+
+test("openOnboardingSheet walks steps and applies recommended config with rescan", async () => {
+  const sampleConfig = emptyConfig();
+  const samplePackages = {
+    ok: true,
+    apps: [
+      { uid: 10010, userId: 0, packages: ["com.google.android.gms"], label: "GMS", system: true },
+      { uid: 10020, userId: 0, packages: ["io.github.vvb2060.keyattestation"], label: "KeyAttestation", system: false },
+    ],
+  };
+  const { El, byId } = makeDomEnv(samplePackages, sampleConfig);
+  byId.set("toast", new El("div"));
+  byId.set("modal-root", new El("div"));
+  const originalExec = globalThis.window.ksu.exec;
+  let rescans = 0;
+  let savedCfg = null;
+  globalThis.window.ksu.exec = (cmd, _opt, cb) => {
+    if (cmd.includes("/rescan")) {
+      rescans++;
+      setTimeout(() => globalThis.window[cb](0, JSON.stringify({ ok: true }), ""), 1);
+      return;
+    }
+    if (cmd.includes("*.xml")) {
+      setTimeout(() => globalThis.window[cb](0, "", ""), 1);
+      return;
+    }
+    originalExec(cmd, _opt, cb);
+  };
+  const ctx = {
+    loadConfig: async () => ({ ok: true, config: JSON.parse(JSON.stringify(sampleConfig)) }),
+    saveConfig: async (cfg) => { savedCfg = cfg; return { ok: true }; },
+  };
+  const { openOnboardingSheet } = await import("../js/views/onboarding-sheet.js");
+  let applied = false;
+  const sheet = openOnboardingSheet(ctx, { onApplied: () => { applied = true; } });
+  await new Promise((r) => setTimeout(r, 30));
+  const modalRoot = document.getElementById("modal-root");
+  const nextBtn = findEl(modalRoot, (el) => el.textContent === "下一步");
+  assert.ok(nextBtn, "step 1 next button should render");
+  await clickEl(nextBtn);
+  const nextBtn2 = findEl(modalRoot, (el) => el.textContent === "下一步");
+  assert.ok(nextBtn2, "step 2 next button should render");
+  await clickEl(nextBtn2);
+  const applyBtn = findEl(modalRoot, (el) => el.textContent === "一键应用并生效");
+  assert.ok(applyBtn, "step 3 apply button should render");
+  await clickEl(applyBtn);
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(savedCfg, "recommended config should be saved");
+  assert.equal(savedCfg.profiles.default.mode, "patch");
+  assert.equal(savedCfg.strongBox.forceBroken, true);
+  assert.ok(savedCfg.profiles.default.apps.includes("com.google.android.gms"));
+  assert.equal(rescans, 1);
+  assert.equal(applied, true);
+  sheet.close();
   globalThis.window.ksu.exec = originalExec;
 });

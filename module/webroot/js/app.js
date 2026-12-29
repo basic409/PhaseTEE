@@ -1,4 +1,4 @@
-// PhaseTEE v1.1.2 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
+// PhaseTEE v1.2.0 WebUI entry: 3-tab clean shell (Home / Apps / Settings).
 import { t, setLang, getLang, applyI18n } from "./i18n.js";
 import { h } from "./ui.js";
 import { getStatus } from "./data/status.js";
@@ -8,6 +8,8 @@ import { createAppsView } from "./views/apps-view.js";
 import { createSettingsView } from "./views/settings-view.js";
 import { openKeysSheet } from "./views/keys-sheet.js";
 import { openLogsSheet } from "./views/logs-sheet.js";
+import { openTakrSheet } from "./views/takr-sheet.js";
+import { openOnboardingSheet } from "./views/onboarding-sheet.js";
 
 const THEME_KEY = "teesim_theme";
 try {
@@ -64,6 +66,24 @@ const ctx = {
       const card = screens.settings.querySelector(".card");
       if (card) card.scrollIntoView({ behavior: "smooth" });
     }, 120);
+  },
+  openTakrSheet(opts = {}) {
+    return openTakrSheet(ctx, {
+      ...opts,
+      onUpdated: async (res) => {
+        if (opts.onUpdated) await opts.onUpdated(res);
+        await views[activeTab]?.load(true);
+      },
+    });
+  },
+  openOnboardingSheet(opts = {}) {
+    return openOnboardingSheet(ctx, {
+      ...opts,
+      onApplied: async (summary) => {
+        if (opts.onApplied) await opts.onApplied(summary);
+        await views[activeTab]?.load(true);
+      },
+    });
   },
 };
 

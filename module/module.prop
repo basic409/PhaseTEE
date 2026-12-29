@@ -1,10 +1,10 @@
 # PhaseRoot 模块清单（HOST_ABI_VERSION=2 / MODULE_RUNTIME_VERSION=5）
 # PhaseTEE：基于上游 JingMatrix/TEESimulator（TEES）的 PhaseRoot 下游分支。
-# v1.1.2：修复新增应用自动纳入不生效；修复密钥管理批量删除提示「已删除 0 个密钥」；修复 Keybox 证书链选择、RKP provisioningInfo 映射等泄漏点与可检测面；修复 StrongBox 版本与兼容性问题；合并上游 PR 修复。
+# v1.2.0：新增 T.A.K.R. 在线 Keybox 中心（优先筛选 RKP green、支持下载目录一键导入与临时链接直装）；新增三步新手引导与一键推荐配置向导；补充独立 T.A.K.R. 解析脚本与单元测试。
 id=phasetee
 name=PhaseTEE
-version=1.1.2
-versionCode=112
+version=1.2.0
+versionCode=120
 author=basic409 (based on JingMatrix/TEESimulator)
 description=基于进程内 Rust TA 与 Binder 事务拦截的 KeyMint/Keystore2 硬件证明链代理，支持 X.509 证书重签与 Keybox 策略管理。
 type=l0

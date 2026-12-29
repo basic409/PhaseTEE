@@ -15,13 +15,16 @@ function shortDate(iso) {
   return iso ? String(iso).slice(0, 10) : "—";
 }
 
-function renderInspectionSummary(inspection, sourceFile) {
+function renderInspectionSummary(inspection, sourceFile, meta) {
   const keys = Array.isArray(inspection?.keys) ? inspection.keys : [];
   const first = keys[0] || {};
   const vb = String(inspection?.provisioningVerifiedBootState || "").trim();
   const isBad = !!first.revoked || (vb && vb.toLowerCase() !== "green");
   const lines = [];
   if (sourceFile) lines.push(t("takr.imported_from", { file: sourceFile }));
+  if (meta && Number(meta.scannedCount) > 1) {
+    lines.push(t("takr.scan_stats", { scanned: meta.scannedCount, usable: meta.usableCount ?? 0 }));
+  }
   lines.push(
     `${first.googleSigned ? t("settings.keybox_trust_google") : t("settings.keybox_trust_unknown")} · ` +
     `${first.revoked ? t("settings.keybox_revoked") : t("settings.keybox_valid")}` +
@@ -232,7 +235,7 @@ export function openTakrSheet(ctx, opts = {}) {
     content.appendChild(headerRow);
 
     if (installResult) {
-      content.appendChild(renderInspectionSummary(installResult.inspection, installResult.sourceFile));
+      content.appendChild(renderInspectionSummary(installResult.inspection, installResult.sourceFile, installResult));
     }
     if (installError) {
       content.appendChild(h("div", { class: "banner banner-danger", text: installError }));

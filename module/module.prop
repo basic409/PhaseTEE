@@ -1,6 +1,6 @@
 # PhaseRoot 模块清单（HOST_ABI_VERSION=2 / MODULE_RUNTIME_VERSION=5）
 # PhaseTEE：基于上游 JingMatrix/TEESimulator（TEES）的 PhaseRoot 下游分支。
-# v1.2.0：新增 T.A.K.R. 在线 Keybox 中心（优先筛选 RKP green、支持下载目录一键导入与临时链接直装）；新增三步新手引导与一键推荐配置向导；补充独立 T.A.K.R. 解析脚本与单元测试。
+# v1.2.0：新增 T.A.K.R. 在线 Keybox 中心（优先筛选 RKP green、递归扫描 Download/浏览器子目录并识别 Keybox (1) 重名版本、先校验可用性再自动择优启用）；新增三步新手引导与一键推荐配置向导；补充独立解析脚本与单元测试。
 id=phasetee
 name=PhaseTEE
 version=1.2.0

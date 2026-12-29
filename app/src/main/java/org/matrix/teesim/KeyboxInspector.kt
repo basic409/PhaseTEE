@@ -110,7 +110,19 @@ object KeyboxInspector {
     fun inspect(rawName: String, forceRefresh: Boolean = false): JSONObject {
         val name = safeName(rawName) ?: return fail("invalid keybox name")
         val file = File(Const.DATA_DIR, name)
-        if (!file.isFile) return fail("no such keybox: $name")
+        return inspectFile(file, forceRefresh = forceRefresh, displayName = name)
+    }
+
+    /**
+     * Full verification of an arbitrary keybox XML [file] (chain signatures, root trust, revocation
+     * status, expiry, private-key ownership, and RKP provisioningInfo).
+     */
+    fun inspectFile(
+        file: File,
+        forceRefresh: Boolean = false,
+        displayName: String = file.name,
+    ): JSONObject {
+        if (!file.isFile) return fail("no such keybox: $displayName")
         // Pull-to-refresh on the detail page re-fetches Google's revocation list before
         // re-checking.
         if (forceRefresh) RevocationList.forceRefresh()
@@ -128,7 +140,7 @@ object KeyboxInspector {
             val out =
                 JSONObject()
                     .put("ok", true)
-                    .put("name", name)
+                    .put("name", displayName)
                     .put("deviceId", kb?.getAttribute("DeviceID") ?: "")
                     .put("revocationListAvailable", RevocationList.available())
                     .put("provisioningHasFingerprint", stated?.fingerprint != null)
@@ -138,7 +150,7 @@ object KeyboxInspector {
             stated?.verifiedBootState?.let { out.put("provisioningVerifiedBootState", it) }
             return out
         } catch (e: Exception) {
-            SystemLogger.warning("KeyboxInspector: failed to parse $name", e)
+            SystemLogger.warning("KeyboxInspector: failed to parse $displayName", e)
             fail("could not parse keybox: ${e.message}")
         }
     }

@@ -852,7 +852,9 @@ test("openTakrSheet renders RKP green candidate and handles import action", asyn
       out = JSON.stringify({
         ok: true,
         name: "keybox.xml",
-        sourceFile: "takr-84.xml",
+        sourceFile: "Browser/Keybox (1).xml",
+        scannedCount: 3,
+        usableCount: 1,
         inspection: { provisioningVerifiedBootState: "green", keys: [{ googleSigned: true, revoked: false }] },
       });
     } else if (cmd.includes("admin.token")) out = "tok";
@@ -870,6 +872,8 @@ test("openTakrSheet renders RKP green candidate and handles import action", asyn
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(importedCalled, true);
   assert.equal(updated, true);
+  assert.ok(findEl(modalRoot, (el) => String(el.textContent || "").includes("Browser/Keybox (1).xml")), "relative subfolder path should render");
+  assert.ok(findEl(modalRoot, (el) => String(el.textContent || "").includes("共校验 3 个候选")), "scan stats should render");
   sheet.close();
   globalThis.window.ksu.exec = originalExec;
 });

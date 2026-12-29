@@ -31,10 +31,15 @@ object TakrClient {
     private const val MAX_XML_BYTES = 128 * 1024
     private const val MAX_UNCACHED_RKP_PER_CALL = 8
     private const val RKP_PACE_MS = 650L
+    private const val MAX_SCAN_DEPTH = 4
+    private const val MAX_SCAN_FILES = 2000
+    private const val MAX_INSPECT_CANDIDATES = 40
     private const val CONNECT_TIMEOUT_MS = 8000
     private const val READ_TIMEOUT_MS = 10000
     private const val USER_AGENT = "PhaseTEE-TAKR/1.0"
     private val NAME_RE = Regex("^[A-Za-z0-9._-]+\\.xml$")
+    private val PAREN_REV_RE = Regex("^\\s*(.+?)\\s*[(\\[（【]\\s*(\\d+)\\s*[)\\]）】]\\s*$")
+    private val SEP_REV_RE = Regex("^\\s*(.+?)[-_](\\d{1,3})\\s*$")
 
     private val cacheLock = Any()
 
@@ -454,74 +459,268 @@ object TakrClient {
         }
     }
 
+    private data class LocalCandidate(
+        val file: File,
+        val displayPath: String,
+        val baseName: String,
+        val revision: Int,
+        val lastModified: Long,
+        val isRecent: Boolean,
+    )
+
+    private data class UsabilityVerdict(
+        val usable: Boolean,
+        val tier: Int,
+        val usableKeyCount: Int,
+        val nearestExpiryMs: Long,
+        val reason: String,
+    )
+
+    private data class EvaluatedCandidate(
+        val local: LocalCandidate,
+        val inspection: JSONObject,
+        val verdict: UsabilityVerdict,
+    )
+
+    fun parseFilenameVersion(fileName: String): Pair<String, Int> {
+        val stem = fileName.trim().let {
+            if (it.lowercase().endsWith(".xml")) it.substring(0, it.length - 4) else it
+        }
+        PAREN_REV_RE.matchEntire(stem)?.let { m ->
+            val base = m.groupValues[1].trim().lowercase()
+            val rev = m.groupValues[2].toIntOrNull() ?: 0
+            if (base.isNotEmpty()) return base to rev
+        }
+        SEP_REV_RE.matchEntire(stem)?.let { m ->
+            val base = m.groupValues[1].trim().lowercase()
+            val rev = m.groupValues[2].toIntOrNull() ?: 0
+            if (base.contains("keybox") && rev in 1..999) {
+                return base to rev
+            }
+        }
+        return stem.trim().lowercase() to 0
+    }
+
+    private fun containsKeyboxXml(text: String): Boolean =
+        text.contains("<AndroidAttestation", ignoreCase = true) ||
+            text.contains("<Keybox", ignoreCase = true)
+
+    private fun scanDownloadRoots(sinceMs: Long): List<LocalCandidate> {
+        val rootPaths =
+            listOf(
+                "/storage/emulated/0/Download",
+                "/sdcard/Download",
+                "/storage/emulated/0/Browser",
+                "/storage/emulated/0/UCDownloads",
+                "/storage/emulated/0/Quark/Download",
+            )
+        val visitedDirs = HashSet<String>()
+        val seenFiles = HashSet<String>()
+        val candidates = ArrayList<LocalCandidate>()
+        var scannedEntries = 0
+
+        fun walk(dir: File, rootLabel: String, relPrefix: String, depth: Int) {
+            if (depth > MAX_SCAN_DEPTH || scannedEntries >= MAX_SCAN_FILES) return
+            val canonDir = runCatching { dir.canonicalPath }.getOrNull() ?: return
+            if (!dir.isDirectory || !visitedDirs.add(canonDir)) return
+            val entries = dir.listFiles() ?: return
+            for (entry in entries) {
+                if (scannedEntries >= MAX_SCAN_FILES) break
+                scannedEntries++
+                val name = entry.name
+                if (name.startsWith(".")) continue
+                val rel = if (relPrefix.isEmpty()) name else "$relPrefix/$name"
+                if (entry.isDirectory) {
+                    walk(entry, rootLabel, rel, depth + 1)
+                    continue
+                }
+                if (!entry.isFile) continue
+                if (!name.lowercase().endsWith(".xml")) continue
+                if (entry.length() !in 64L..MAX_XML_BYTES.toLong()) continue
+                val canonFile = runCatching { entry.canonicalPath }.getOrNull() ?: continue
+                if (!seenFiles.add(canonFile)) continue
+                val content = runCatching { entry.readText(Charsets.UTF_8) }.getOrNull() ?: continue
+                if (!containsKeyboxXml(content)) continue
+                val (baseName, revision) = parseFilenameVersion(name)
+                val mtime = entry.lastModified()
+                val displayPath = if (rootLabel.isEmpty()) rel else "$rootLabel/$rel"
+                candidates.add(
+                    LocalCandidate(
+                        file = entry,
+                        displayPath = displayPath,
+                        baseName = baseName,
+                        revision = revision,
+                        lastModified = mtime,
+                        isRecent = sinceMs > 0L && mtime >= sinceMs,
+                    )
+                )
+            }
+        }
+
+        for (p in rootPaths) {
+            val root = File(p)
+            if (!root.isDirectory) continue
+            val rootLabel = if (p.endsWith("/Download")) "" else root.name
+            walk(root, rootLabel, "", 0)
+        }
+        return candidates
+    }
+
+    private fun compareRecencyAndRevision(a: LocalCandidate, b: LocalCandidate): Int {
+        if (a.isRecent != b.isRecent) return b.isRecent.compareTo(a.isRecent)
+        if (a.baseName == b.baseName && kotlin.math.abs(a.lastModified - b.lastModified) <= 5000L) {
+            if (a.revision != b.revision) return b.revision.compareTo(a.revision)
+        }
+        if (a.lastModified != b.lastModified) return b.lastModified.compareTo(a.lastModified)
+        return b.revision.compareTo(a.revision)
+    }
+
+    private fun evaluateInspection(inspection: JSONObject): UsabilityVerdict {
+        if (!inspection.optBoolean("ok", false)) {
+            return UsabilityVerdict(false, 9, 0, 0L, "invalid")
+        }
+        val keys = inspection.optJSONArray("keys")
+        if (keys == null || keys.length() == 0) {
+            return UsabilityVerdict(false, 9, 0, 0L, "invalid")
+        }
+
+        var usableKeys = 0
+        var bestExpiry = 0L
+        var sawRevoked = false
+        var sawExpired = false
+        var sawNonGoogle = false
+
+        for (i in 0 until keys.length()) {
+            val k = keys.optJSONObject(i) ?: continue
+            if (k.has("algorithmRecognized") && !k.optBoolean("algorithmRecognized", true)) continue
+            if (!k.optBoolean("privateKeyPresent", false)) continue
+            val pk = k.optJSONObject("privateKey")
+            if (pk != null) {
+                if (pk.has("error") && pk.optString("error", "").isNotBlank()) continue
+                if (pk.has("algorithmAgrees") && !pk.optBoolean("algorithmAgrees", true)) continue
+                if (pk.has("matchesLeaf") && !pk.optBoolean("matchesLeaf", true)) continue
+            }
+            if (!k.optBoolean("chainVerified", false)) continue
+            if (k.optBoolean("revoked", false)) {
+                sawRevoked = true
+                continue
+            }
+            if (!k.optBoolean("googleSigned", false)) {
+                sawNonGoogle = true
+                continue
+            }
+            val certs = k.optJSONArray("certs")
+            var badValidity = false
+            var minNotAfter = Long.MAX_VALUE
+            if (certs != null) {
+                for (j in 0 until certs.length()) {
+                    val c = certs.optJSONObject(j) ?: continue
+                    if (c.optBoolean("expired", false) || c.optBoolean("notYetValid", false)) {
+                        badValidity = true
+                        break
+                    }
+                    val notAfter = c.optLong("notAfter", 0L)
+                    if (notAfter > 0L && notAfter < minNotAfter) minNotAfter = notAfter
+                }
+            }
+            if (badValidity) {
+                sawExpired = true
+                continue
+            }
+            usableKeys++
+            val exp = if (minNotAfter == Long.MAX_VALUE) 0L else minNotAfter
+            if (exp > bestExpiry) bestExpiry = exp
+        }
+
+        if (usableKeys == 0) {
+            val reason =
+                when {
+                    sawRevoked -> "revoked"
+                    sawExpired -> "expired"
+                    sawNonGoogle -> "nonGoogle"
+                    else -> "invalid"
+                }
+            return UsabilityVerdict(false, 9, 0, 0L, reason)
+        }
+
+        val isRkp = inspection.optBoolean("provisioningIsRkp", false)
+        val hasEntity = inspection.optBoolean("provisioningHasEntity", false)
+        val vbState = inspection.optString("provisioningVerifiedBootState", "").trim().lowercase()
+        val tier =
+            when {
+                isRkp && vbState == "green" && hasEntity -> 0
+                isRkp && vbState == "green" -> 1
+                !isRkp -> 2
+                else -> 3
+            }
+        return UsabilityVerdict(true, tier, usableKeys, bestExpiry, "ok")
+    }
+
     fun importLatestDownloaded(
         targetName: String = "keybox.xml",
         activate: Boolean = true,
         sinceMs: Long = 0L,
     ): JSONObject {
-        val dirs = LinkedHashSet<String>()
-        val candidates = ArrayList<File>()
-        for (p in listOf("/storage/emulated/0/Download", "/sdcard/Download")) {
-            val d = File(p)
-            val canon = runCatching { d.canonicalPath }.getOrNull() ?: continue
-            if (!d.isDirectory || !dirs.add(canon)) continue
-            val files = d.listFiles { f ->
-                f.isFile &&
-                    f.name.lowercase().endsWith(".xml") &&
-                    f.length() in 64L..MAX_XML_BYTES.toLong()
-            } ?: continue
-            for (f in files) {
-                val head =
-                    runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-                if (head.contains("<AndroidAttestation") || head.contains("<Keybox")) {
-                    candidates.add(f)
+        val discovered = scanDownloadRoots(sinceMs)
+        if (discovered.isEmpty()) {
+            return fail("No keybox XML found in Download or browser subfolders")
+        }
+
+        val preSorted = discovered.sortedWith { a, b -> compareRecencyAndRevision(a, b) }
+        val toInspect = preSorted.take(MAX_INSPECT_CANDIDATES)
+        val usableList = ArrayList<EvaluatedCandidate>()
+        var revokedCount = 0
+        var expiredCount = 0
+        var nonGoogleCount = 0
+        var invalidCount = 0
+
+        for (cand in toInspect) {
+            val inspection = KeyboxInspector.inspectFile(cand.file, forceRefresh = false, displayName = cand.displayPath)
+            val verdict = evaluateInspection(inspection)
+            if (verdict.usable) {
+                usableList.add(EvaluatedCandidate(cand, inspection, verdict))
+            } else {
+                when (verdict.reason) {
+                    "revoked" -> revokedCount++
+                    "expired" -> expiredCount++
+                    "nonGoogle" -> nonGoogleCount++
+                    else -> invalidCount++
                 }
             }
         }
-        if (candidates.isEmpty()) {
-            return fail("No keybox XML found in Download directory")
+
+        if (usableList.isEmpty()) {
+            return fail(
+                "Scanned ${toInspect.size} keybox XML(s), none usable " +
+                    "(revoked: $revokedCount, expired: $expiredCount, non-Google: $nonGoogleCount, invalid: $invalidCount)"
+            )
         }
 
-        // Prefer files modified >= sinceMs, then newest mtime first.
-        candidates.sortWith { a, b ->
-            val aRecent = sinceMs > 0L && a.lastModified() >= sinceMs
-            val bRecent = sinceMs > 0L && b.lastModified() >= sinceMs
-            if (aRecent != bRecent) return@sortWith bRecent.compareTo(aRecent)
-            b.lastModified().compareTo(a.lastModified())
-        }
-
-        val recentTop =
-            candidates
-                .take(5)
-                .filter { sinceMs <= 0L || it.lastModified() >= sinceMs }
-                .ifEmpty { candidates.take(1) }
-
-        var chosen = recentTop.first()
-        var bestScore = Int.MIN_VALUE
-        for (f in recentTop) {
-            val score = scoreLocalKeybox(f)
-            if (score > bestScore) {
-                bestScore = score
-                chosen = f
+        usableList.sortWith { a, b ->
+            if (a.verdict.tier != b.verdict.tier) return@sortWith a.verdict.tier.compareTo(b.verdict.tier)
+            val recCmp = compareRecencyAndRevision(a.local, b.local)
+            if (recCmp != 0) return@sortWith recCmp
+            if (a.verdict.nearestExpiryMs != b.verdict.nearestExpiryMs) {
+                return@sortWith b.verdict.nearestExpiryMs.compareTo(a.verdict.nearestExpiryMs)
             }
+            b.verdict.usableKeyCount.compareTo(a.verdict.usableKeyCount)
         }
 
-        val result = installValidatedXml(chosen.readBytes(), targetName, activate)
+        val chosen = usableList.first()
+        val result =
+            installValidatedXml(
+                chosen.local.file.readBytes(),
+                targetName,
+                activate,
+                precomputedInspection = chosen.inspection,
+            )
         if (result.optBoolean("ok", false)) {
-            result.put("sourceFile", chosen.name)
+            result.put("sourceFile", chosen.local.displayPath)
+            result.put("scannedCount", toInspect.size)
+            result.put("usableCount", usableList.size)
+            result.put("skippedCount", toInspect.size - usableList.size)
         }
         return result
-    }
-
-    private fun scoreLocalKeybox(file: File): Int {
-        val prov = KeyboxInspector.provisioningAt(file) ?: return 1 // factory / non-RKP
-        if (!prov.isRkp) return 1
-        val vb = prov.verifiedBootState?.lowercase().orEmpty()
-        return when {
-            vb == "green" && prov.hasValidatedEntity -> 3
-            vb == "green" -> 2
-            else -> 0
-        }
     }
 
     private fun safeKeyboxName(raw: String): String {
@@ -534,6 +733,7 @@ object TakrClient {
         bytes: ByteArray,
         rawTargetName: String,
         activate: Boolean,
+        precomputedInspection: JSONObject? = null,
     ): JSONObject {
         if (bytes.size > MAX_XML_BYTES) {
             return fail("Keybox XML exceeds max size ($MAX_XML_BYTES bytes)")
@@ -544,7 +744,7 @@ object TakrClient {
             } catch (_: Exception) {
                 return fail("Keybox file is not valid UTF-8")
             }
-        if (!text.contains("<AndroidAttestation") && !text.contains("<Keybox")) {
+        if (!containsKeyboxXml(text)) {
             return fail("XML must contain <AndroidAttestation> or <Keybox>")
         }
 
@@ -554,11 +754,17 @@ object TakrClient {
         val tmp = File(dir, ".takr-verify-${UUID.randomUUID()}.xml")
         try {
             tmp.writeBytes(bytes)
-            val inspection = KeyboxInspector.inspect(tmp.name, forceRefresh = false)
-            val keys = inspection.optJSONArray("keys")
-            if (!inspection.optBoolean("ok", false) || keys == null || keys.length() == 0) {
+            val inspection =
+                precomputedInspection ?: KeyboxInspector.inspectFile(tmp, forceRefresh = false, displayName = safeName)
+            val verdict = evaluateInspection(inspection)
+            if (!verdict.usable) {
                 tmp.delete()
-                val err = inspection.optString("error", "Invalid keybox XML")
+                val err =
+                    if (!inspection.optBoolean("ok", false)) {
+                        inspection.optString("error", "Invalid keybox XML")
+                    } else {
+                        "Keybox is unusable (${verdict.reason})"
+                    }
                 return fail("Keybox verification failed: $err")
             }
             val dest = File(dir, safeName)

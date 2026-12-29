@@ -5,7 +5,7 @@
 - **T.A.K.R. 在线 Keybox 中心（优先 RKP green）**
   - 新增 `TakrClient` 与守护进程接口（`GET /takr/candidates`、`POST /takr/install`、`POST /takr/import-download`），对接 `https://keybox.kowx712.cc`。
   - 仅筛选有效条目并按 4 档策略排序，严格优先推荐 `is_rkp=true` 且 `vb_state=green`（含 `validated_attested_entity`、非 lost）的硬件 Keybox；对不可变的 `/rkp` 元数据做按 ID 永久磁盘缓存，并对 HTTP `429` 限流做节流探测与优雅降级。
-  - 简化在线获取交互为极简两步：`1. 去浏览器下载`（后台非阻塞预匹配 RKP `green` 链接，未就绪或限流时直接打开站点首页）→ `2. 一键导入并启用`。
+  - 支持模块内直接下载启用（三层自动适配）：在支持 `openTakrPicker` 的 PhaseRoot Manager 中拉起隔离沙盒弹窗完成验证并自动回传下载链接直装；在 KernelSU / APatch / WebUI-X 中内嵌官方 `postMessage` iframe 自动接收下载链接直装；旧宿主拦截内嵌页时自动降级为浏览器下载 + 下载目录一键导入。
   - 修复下载目录自动识别：递归遍历 `Download` 及浏览器子目录（如 `Browser`、`UCDownloads`、`Quark/Download`），识别 `Keybox (1)` / `Keybox（1）` 等重名版本，先逐一执行完整 `KeyboxInspector` 可用性校验（私钥匹配、证书链签名、Google 根、吊销与过期状态），过滤不可用文件后再自动择优启用最新、最佳（优先 RKP `green`）的 Keybox。
 - **新手引导与一键推荐配置**
   - 主页新增 4 项就绪检查卡（Hook 状态 / 有效 Keybox / 目标应用 / StrongBox 与签发策略），未就绪时提供直达入口。

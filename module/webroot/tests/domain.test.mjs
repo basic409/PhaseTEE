@@ -806,16 +806,17 @@ test("buildRecommendedConfig preserves other profile claims and sets defaults", 
   assert.equal(changesSummary.strongBoxFallbackApplied, true);
 });
 
-test("openTakrSheet renders 2-step browser download and one-tap import flow", async () => {
+test("openTakrSheet uses openTakrPicker for direct in-module download and supports local import", async () => {
   const { El, byId } = makeDomEnv({ ok: true, apps: [] }, emptyConfig());
   byId.set("toast", new El("div"));
   byId.set("modal-root", new El("div"));
   const originalExec = globalThis.window.ksu.exec;
+  const originalPicker = globalThis.window.ksu.openTakrPicker;
+  let installedUrl = "";
   let importedCalled = false;
-  let openedUrl = "";
   const mockCandidates = {
     ok: true,
-    totalValid: 1,
+    totalValid: 2,
     rateLimited: false,
     stale: false,
     candidates: [
@@ -824,16 +825,39 @@ test("openTakrSheet renders 2-step browser download and one-tap import flow", as
         tier: 0,
         badge: "RKP GREEN",
         recommended: true,
+        manufacturer: "Google",
+        nearestExpiry: "2027-06-01T00:00:00Z",
+        keyFormat: "ecdsa",
+        downloadCount: 1200,
         pageUrl: "https://keybox.kowx712.cc/?id=84",
       },
+      {
+        id: 79,
+        tier: 2,
+        badge: "FACTORY",
+        recommended: false,
+        manufacturer: "OnePlus",
+        nearestExpiry: "2027-01-01T00:00:00Z",
+        keyFormat: "rsa",
+        downloadCount: 500,
+        pageUrl: "https://keybox.kowx712.cc/?id=79",
+      },
     ],
+  };
+  globalThis.window.ksu.openTakrPicker = (url, cb) => {
+    assert.equal(url, "https://keybox.kowx712.cc/?id=84");
+    setTimeout(() => globalThis.window[cb]("https://keybox.kowx712.cc/api/download/tok84", ""), 1);
   };
   globalThis.window.ksu.exec = (cmd, _opt, cb) => {
     let out = "{}";
     if (cmd.includes("/takr/candidates")) out = JSON.stringify(mockCandidates);
-    else if (cmd.includes("android.intent.action.VIEW")) {
-      openedUrl = cmd;
-      out = "";
+    else if (cmd.includes("/takr/install")) {
+      installedUrl = "https://keybox.kowx712.cc/api/download/tok84";
+      out = JSON.stringify({
+        ok: true,
+        name: "keybox.xml",
+        inspection: { provisioningVerifiedBootState: "green", keys: [{ googleSigned: true, revoked: false }] },
+      });
     } else if (cmd.includes("/takr/import-download")) {
       importedCalled = true;
       out = JSON.stringify({
@@ -848,28 +872,30 @@ test("openTakrSheet renders 2-step browser download and one-tap import flow", as
     setTimeout(() => globalThis.window[cb](0, out, ""), 1);
   };
   const { openTakrSheet } = await import("../js/views/takr-sheet.js");
-  let updated = false;
-  const sheet = openTakrSheet({}, { onUpdated: () => { updated = true; } });
-  const modalRoot = document.getElementById("modal-root");
-  assert.ok(findEl(modalRoot, (el) => el.textContent === "1. 去浏览器下载 Keybox"), "step 1 should render immediately");
-  assert.ok(findEl(modalRoot, (el) => el.textContent === "2. 一键导入并启用"), "step 2 should render immediately");
+  let updateCount = 0;
+  const sheet = openTakrSheet({}, { onUpdated: () => { updateCount++; } });
   await new Promise((r) => setTimeout(r, 30));
-  assert.ok(findEl(modalRoot, (el) => String(el.textContent || "").includes("TAKR #84")), "prefetched RKP green badge should render");
-  const openBtn = findEl(modalRoot, (el) => el.textContent === "去浏览器下载");
-  assert.ok(openBtn, "open browser button should render");
-  await clickEl(openBtn);
-  await new Promise((r) => setTimeout(r, 15));
-  assert.ok(openedUrl.includes("https://keybox.kowx712.cc/?id=84"), "should open recommended RKP green URL");
-  const importBtn = findEl(modalRoot, (el) => el.textContent === "一键导入并启用");
-  assert.ok(importBtn, "import button should render");
+  const modalRoot = document.getElementById("modal-root");
+  assert.ok(findEl(modalRoot, (el) => el.textContent === "TAKR #84"), "top RKP green candidate should render");
+  const installBtn = findEl(modalRoot, (el) => el.textContent === "下载并安装");
+  assert.ok(installBtn, "download & install button should render");
+  await clickEl(installBtn);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(installedUrl, "https://keybox.kowx712.cc/api/download/tok84");
+  assert.equal(updateCount, 1);
+
+  const importBtn = findEl(modalRoot, (el) => el.textContent === "从下载目录一键导入");
+  assert.ok(importBtn, "local import button should render");
   await clickEl(importBtn);
   await new Promise((r) => setTimeout(r, 30));
   assert.equal(importedCalled, true);
-  assert.equal(updated, true);
+  assert.equal(updateCount, 2);
   assert.ok(findEl(modalRoot, (el) => String(el.textContent || "").includes("Browser/Keybox (1).xml")), "relative subfolder path should render");
   assert.ok(findEl(modalRoot, (el) => String(el.textContent || "").includes("共校验 3 个候选")), "scan stats should render");
   sheet.close();
   globalThis.window.ksu.exec = originalExec;
+  if (originalPicker === undefined) delete globalThis.window.ksu.openTakrPicker;
+  else globalThis.window.ksu.openTakrPicker = originalPicker;
 });
 
 test("openOnboardingSheet walks steps and applies recommended config with rescan", async () => {

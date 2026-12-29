@@ -422,7 +422,13 @@ object TakrClient {
             if (uri.userInfo != null) return null
             if (host != HOST) return null
             if (uri.port != -1 && uri.port != 443) return null
-            if (!path.startsWith("/api/download/") && !path.startsWith("/download/")) return null
+            val lowerPath = path.lowercase()
+            if (
+                !lowerPath.startsWith("/api/download/") &&
+                    !lowerPath.startsWith("/download/") &&
+                    !lowerPath.startsWith("/d/") &&
+                    !lowerPath.endsWith(".xml")
+            ) return null
             uri
         } catch (_: Exception) {
             null
